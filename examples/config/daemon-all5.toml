@@ -1,0 +1,45 @@
+config-version = 1
+mode = "daemon"
+state-root = "data/all5"
+interval-secs = 60
+retain-runs = 10
+shutdown-grace-secs = 30
+# Common settings: these choices are explicit, not all built-in defaults.
+ta-refresh-policy = "allow-valid-cache"
+max-ca-depth = 64
+http-timeout-secs = 10
+http-root-cert = [] # optional: ["tls/internal-root.pem"]
+parallel-max-repo-sync-workers-global = 8
+parallel-phase2-object-workers = 8
+parallel-phase2-worker-queue-capacity = 256
+parallel-repo-worker-queue-capacity = 1024 # effective minimum
+log-level = "info"
+log-format = "text"
+log-progress-interval-secs = 10
+require-complete = true # built-in default is false
+run-timeout-secs = 1800 # built-in default is 0 (unlimited)
+
+[[anchors]]
+id = "afrinic"
+tal = "input/afrinic.tal"
+# ta = "input/afrinic.cer" # uncomment for fixed mode
+
+[[anchors]]
+id = "apnic"
+tal = "input/apnic.tal"
+# ta = "input/apnic.cer" # uncomment for fixed mode
+
+[[anchors]]
+id = "arin"
+tal = "input/arin.tal"
+# ta = "input/arin.cer" # uncomment for fixed mode
+
+[[anchors]]
+id = "lacnic"
+tal = "input/lacnic.tal"
+# ta = "input/lacnic.cer" # uncomment for fixed mode
+
+[[anchors]]
+id = "ripe"
+tal = "input/ripe.tal"
+# ta = "input/ripe.cer" # uncomment for fixed mode

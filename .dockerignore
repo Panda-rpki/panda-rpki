@@ -1,0 +1,14 @@
+.git
+.github
+target
+out
+state
+tests
+tools
+docs
+!docs/third-party-licenses.txt
+docker
+input
+output
+data
+*.log

@@ -1,0 +1,12 @@
+config-version = 1
+mode = "validate"
+out = "output/fixed"
+rrdp-state-dir = "state/fixed"
+log-format = "text"
+require-complete = true
+run-timeout-secs = 1800
+
+[[anchors]]
+id = "ripe"
+tal = "input/ripe.tal"
+ta = "input/ripe.cer"

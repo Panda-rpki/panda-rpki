@@ -1,0 +1,9 @@
+config-version = 1
+mode = "validate"
+out = "output/minimal"
+
+[[anchors]]
+id = "ripe"
+tal = "input/ripe.tal"
+# ta = "input/ripe.cer" # uncomment for fixed mode
+# constraints = "input/ripe.constraints" # must exist when explicit

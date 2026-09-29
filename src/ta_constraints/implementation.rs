@@ -1,18 +1,15 @@
 // Interval indexes and trust-anchor resource constraint evaluation.
 
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use sha2::Digest;
-
-use crate::data_model::rc::{
+use crate::model::rc::{
     Afi, AsIdOrRange, AsIdentifierChoice, IpAddressChoice, IpAddressOrRange, IpResourceSet,
     ResourceCertificate,
 };
-use crate::parallel::types::{TalInputSpec, TalSource};
+use crate::scheduler::types::{TalInputSpec, TalSource};
 
 const LINEAR_INTERVAL_THRESHOLD: usize = 10;
 
@@ -128,13 +125,9 @@ impl<I: IntervalValue> IntervalIndex<I> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaConstraintsByTal {
     by_tal_id: BTreeMap<String, std::sync::Arc<TaConstraints>>,
-    /// Stable semantic digest of the normalized rules.  This is computed once
-    /// while loading the run policy so cache identity checks do not serialize
-    /// every rule for every publication point.
-    fingerprint: [u8; 32],
 }
 
 impl TaConstraintsByTal {
@@ -150,25 +143,23 @@ impl TaConstraintsByTal {
         for spec in explicit_specs {
             let (tal_id, path) = spec
                 .split_once('=')
-                .ok_or_else(|| format!("--ta-constraints expects <tal-id>=<path>, got '{spec}'"))?;
+                .ok_or_else(|| format!("constraints expects <tal-id>=<path>, got '{spec}'"))?;
             let tal_id = tal_id.trim();
             let path = path.trim();
             if tal_id.is_empty() || path.is_empty() {
                 return Err(format!(
-                    "--ta-constraints expects non-empty <tal-id>=<path>, got '{spec}'"
+                    "constraints expects non-empty <tal-id>=<path>, got '{spec}'"
                 ));
             }
             if !tal_ids.contains(tal_id) {
-                return Err(format!(
-                    "--ta-constraints references unknown TAL id '{tal_id}'"
-                ));
+                return Err(format!("constraints references unknown TAL id '{tal_id}'"));
             }
             if explicit_paths
                 .insert(tal_id.to_string(), PathBuf::from(path))
                 .is_some()
             {
                 return Err(format!(
-                    "--ta-constraints specifies TAL id '{tal_id}' more than once"
+                    "constraints specifies TAL id '{tal_id}' more than once"
                 ));
             }
         }
@@ -190,11 +181,7 @@ impl TaConstraintsByTal {
                 by_tal_id.insert(input.tal_id.clone(), std::sync::Arc::new(constraints));
             }
         }
-        let fingerprint = constraints_fingerprint(&by_tal_id);
-        Ok(Self {
-            by_tal_id,
-            fingerprint,
-        })
+        Ok(Self { by_tal_id })
     }
 
     pub fn for_tal(&self, tal_id: &str) -> Option<&TaConstraints> {
@@ -224,88 +211,6 @@ impl TaConstraintsByTal {
                 })
             })
             .collect()
-    }
-
-    /// Return the precomputed SHA-256 digest of the normalized semantic rules.
-    ///
-    /// The returned bytes are stable across source paths and derived index
-    /// layouts, and are intentionally borrowed so hot-path cache lookups do
-    /// not allocate.
-    pub fn fingerprint_bytes(&self) -> &[u8] {
-        &self.fingerprint
-    }
-
-    pub fn fingerprint_sha256_hex(&self) -> String {
-        hex::encode(self.fingerprint)
-    }
-}
-
-impl Default for TaConstraintsByTal {
-    fn default() -> Self {
-        let by_tal_id = BTreeMap::new();
-        let fingerprint = constraints_fingerprint(&by_tal_id);
-        Self {
-            by_tal_id,
-            fingerprint,
-        }
-    }
-}
-
-const CONSTRAINTS_FINGERPRINT_VERSION: &[u8] = b"ta-constraints-semantic-v1";
-
-fn constraints_fingerprint(
-    by_tal_id: &BTreeMap<String, std::sync::Arc<TaConstraints>>,
-) -> [u8; 32] {
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(CONSTRAINTS_FINGERPRINT_VERSION);
-    hasher.update((by_tal_id.len() as u64).to_be_bytes());
-    for (tal_id, constraints) in by_tal_id {
-        update_length_prefixed(&mut hasher, tal_id.as_bytes());
-        update_ip_intervals(&mut hasher, b"allow-v4", &constraints.allow_v4);
-        update_ip_intervals(&mut hasher, b"deny-v4", &constraints.deny_v4);
-        update_ip_intervals(&mut hasher, b"allow-v6", &constraints.allow_v6);
-        update_ip_intervals(&mut hasher, b"deny-v6", &constraints.deny_v6);
-        update_as_intervals(&mut hasher, b"allow-asn", &constraints.allow_asn);
-        update_as_intervals(&mut hasher, b"deny-asn", &constraints.deny_asn);
-    }
-    let digest = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
-fn update_length_prefixed(hasher: &mut sha2::Sha256, value: &[u8]) {
-    hasher.update((value.len() as u64).to_be_bytes());
-    hasher.update(value);
-}
-
-fn update_ip_intervals(
-    hasher: &mut sha2::Sha256,
-    label: &[u8],
-    intervals: &IntervalIndex<IpInterval>,
-) {
-    update_length_prefixed(hasher, label);
-    hasher.update((intervals.rules.len() as u64).to_be_bytes());
-    for interval in &intervals.rules {
-        hasher.update([match interval.afi {
-            Afi::Ipv4 => 4,
-            Afi::Ipv6 => 6,
-        }]);
-        hasher.update(interval.min.to_be_bytes());
-        hasher.update(interval.max.to_be_bytes());
-    }
-}
-
-fn update_as_intervals(
-    hasher: &mut sha2::Sha256,
-    label: &[u8],
-    intervals: &IntervalIndex<AsInterval>,
-) {
-    update_length_prefixed(hasher, label);
-    hasher.update((intervals.rules.len() as u64).to_be_bytes());
-    for interval in &intervals.rules {
-        hasher.update(interval.min.to_be_bytes());
-        hasher.update(interval.max.to_be_bytes());
     }
 }
 
