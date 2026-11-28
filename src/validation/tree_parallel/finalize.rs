@@ -413,7 +413,10 @@ fn merge_shard_reductions(reductions: Vec<TreeOutputShardReduction>) -> TreeOutp
     merged
 }
 
-fn build_tree_output(mut finished: Vec<FinishedPublicationPoint>) -> TreeRunAuditOutput {
+fn build_tree_output(
+    mut finished: Vec<FinishedPublicationPoint>,
+    mut traversal_warnings: Vec<(u64, Warning)>,
+) -> TreeRunAuditOutput {
     let total_started = Instant::now();
     finished.sort_by_key(|item| item.node.id);
     let sort_ms = total_started.elapsed().as_millis() as u64;
@@ -445,10 +448,14 @@ fn build_tree_output(mut finished: Vec<FinishedPublicationPoint>) -> TreeRunAudi
     let reduce_ms = reduce_started.elapsed().as_millis() as u64;
 
     let merge_started = Instant::now();
-    let merged = merge_shard_reductions(reductions);
+    let mut merged = merge_shard_reductions(reductions);
     let merge_ms = merge_started.elapsed().as_millis() as u64;
 
     let finalize_started = Instant::now();
+    traversal_warnings.sort_by_key(|(id, _)| *id);
+    merged
+        .warnings
+        .extend(traversal_warnings.into_iter().map(|(_, warning)| warning));
     let output = TreeRunAuditOutput {
         tree: TreeRunOutput {
             instances_processed: merged.instances_processed,

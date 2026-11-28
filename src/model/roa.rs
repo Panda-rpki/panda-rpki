@@ -246,7 +246,7 @@ pub struct RoaIpAddress {
     pub max_length: Option<u16>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct IpPrefix {
     pub afi: RoaAfi,
     /// Prefix length in bits.

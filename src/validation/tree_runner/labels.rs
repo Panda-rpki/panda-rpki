@@ -24,6 +24,7 @@ pub(super) fn kind_from_rsync_uri(uri: &str) -> AuditObjectKind {
 pub(super) fn source_label(source: PublicationPointSource) -> String {
     match source {
         PublicationPointSource::Fresh => "fresh".to_string(),
+        PublicationPointSource::FailedFetchCached => "failed_fetch_cached".to_string(),
         PublicationPointSource::FailedFetchNoCache => "failed_fetch_no_cache".to_string(),
     }
 }
@@ -59,6 +60,7 @@ pub(super) fn repo_sync_failure_phase_label(
 pub(super) fn terminal_state_label(source: PublicationPointSource) -> &'static str {
     match source {
         PublicationPointSource::Fresh => "fresh",
+        PublicationPointSource::FailedFetchCached => "failed_cached",
         PublicationPointSource::FailedFetchNoCache => "failed_no_cache",
     }
 }

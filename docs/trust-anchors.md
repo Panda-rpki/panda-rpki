@@ -1,6 +1,8 @@
 # Prepare all five RIR trust anchors
 
-For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md)。
+For signed trust anchor key and URI migration, see [RFC 9691 TAK support](trust-anchor-keys.md).
+
+For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md).
 
 Panda RPKI requires a TAL for each configured anchor. The TAL supplies the
 trusted public key and its certificate URI. You may pin a matching DER-encoded
@@ -31,7 +33,11 @@ mix modes. Fixed files are never replaced by the automatic cache. The TAL itself
 is never automatically updated: operators maintain its URIs and trusted key.
 All download candidates and cached fallback certificates must pass TA validation,
 TAL key binding and validity checks. A valid-cache fallback yields partial;
-`require-fresh` disallows it. Check-config does not test download reachability.
+`require-fresh` disallows it. Under the [RFC 10097 §2 selection rules](configuration.md#5-anchor-fields),
+a successful fetch can still prefer the revalidated cached certificate without
+degrading the run. Accepted RFC 9691 TAK migrations persist in `tak-state-dir`
+while the operator's TAL files stay intact. See [TAK operations](trust-anchor-keys.md).
+Check-config does not test download reachability.
 
 The download/pair-check sections below are optional for fixed mode. Automatic
 mode follows the URIs actually present in the TAL; it does not invent HTTPS

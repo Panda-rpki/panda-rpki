@@ -11,6 +11,8 @@ pub struct CaInstanceUris {
     pub rsync_base_uri: String,
     /// rsync URI for the manifest object (`.mft`).
     pub manifest_rsync_uri: String,
+    /// All current id-ad-rpkiManifest locations, including alternative names.
+    pub manifest_sia_uris: Vec<String>,
     /// Publication point rsync URI (RFC 9286 terminology).
     pub publication_point_rsync_uri: String,
     /// Optional RRDP notification URI (https).
@@ -78,6 +80,7 @@ pub fn ca_instance_uris_from_ca_certificate(
 
     let mut ca_repo: Option<String> = None;
     let mut manifest: Option<String> = None;
+    let mut manifest_sia_uris = Vec::new();
     let mut notify: Option<String> = None;
 
     for ad in access_descriptions {
@@ -93,6 +96,7 @@ pub fn ca_instance_uris_from_ca_certificate(
                 return Err(CaInstanceUrisError::RpkiManifestNotRsync(u.to_string()));
             }
             manifest.get_or_insert(u.to_string());
+            manifest_sia_uris.push(u.to_string());
         } else if ad.access_method_oid == OID_AD_RPKI_NOTIFY {
             let u = ad.access_location.as_str();
             if !u.starts_with("https://") {
@@ -126,6 +130,7 @@ pub fn ca_instance_uris_from_ca_certificate(
     Ok(CaInstanceUris {
         rsync_base_uri: manifest_parent,
         manifest_rsync_uri,
+        manifest_sia_uris,
         publication_point_rsync_uri,
         rrdp_notification_uri: notify,
     })

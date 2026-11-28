@@ -1,7 +1,7 @@
 # Container-path configuration showcase for validation policy and rsync.
 # Copy the file outside this directory and set CONFIG_FILE to its absolute path.
-# The fixed validation time makes the example reproducible; update it or remove
-# the line when using it against a current public repository.
+# Live repositories use the current time. Set a fixed validation-time only
+# when replaying a matching frozen input, for example 2026-09-22T00:00:00Z.
 config-version = 1
 mode = "validate"
 out = "/output/policy"
@@ -11,7 +11,6 @@ ccr-out = "/output/policy/result.ccr"
 publish-dir = "/output/publish"
 
 resource-validation-mode = "validation-update-03" # or "rfc6487"
-validation-time = "2026-09-22T00:00:00Z"
 sync-preference = "rrdp-then-rsync" # or "rsync-only"
 rsync-timeout-secs = 30
 rsync-command = "/usr/bin/rsync"

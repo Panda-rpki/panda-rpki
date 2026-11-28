@@ -13,11 +13,8 @@ pub(crate) fn select_manifest_signed_object_location(
                 && access_description.access_location == manifest_rsync_uri
         })
         .collect::<Vec<_>>();
-    let access_description = expect_single_matching_location(
-        manifest_rsync_uri,
-        matching.len(),
-        "parsed Manifest EE SIA",
-    )?;
+    let access_description =
+        expect_matching_location(manifest_rsync_uri, matching.len(), "parsed Manifest EE SIA")?;
     encode_access_description_der(matching[access_description])
 }
 
@@ -40,7 +37,7 @@ pub(crate) fn select_manifest_signed_object_location_from_der(
             },
         )
         .collect::<Result<Vec<_>, _>>()?;
-    let index = expect_single_matching_location(
+    let index = expect_matching_location(
         manifest_rsync_uri,
         matching.len(),
         "CCR manifest projection",
@@ -56,16 +53,16 @@ pub(crate) fn encode_access_description_der(
     Ok(encode_sequence(&[oid, uri]))
 }
 
-fn expect_single_matching_location(
+fn expect_matching_location(
     manifest_rsync_uri: &str,
     matching_count: usize,
     source: &str,
 ) -> Result<usize, String> {
-    if matching_count == 1 {
+    if matching_count > 0 {
         return Ok(0);
     }
     Err(format!(
-        "{source} contains {matching_count} id-ad-signedObject locations matching manifest URI {manifest_rsync_uri}; expected exactly one"
+        "{source} contains {matching_count} id-ad-signedObject locations matching manifest URI {manifest_rsync_uri}; expected at least one (RFC 9981 §4)"
     ))
 }
 
@@ -254,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_or_duplicate_matching_signed_object() {
+    fn rejects_missing_and_accepts_duplicate_matching_signed_object() {
         let missing = select_manifest_signed_object_location(
             MANIFEST_URI,
             &[access_description(
@@ -272,8 +269,20 @@ mod tests {
                 access_description(OID_AD_SIGNED_OBJECT, MANIFEST_URI),
             ],
         )
-        .expect_err("duplicate signed object must fail");
-        assert!(duplicate.contains("contains 2"), "{duplicate}");
+        .expect("duplicate matching locations select the same signed object");
+        assert_eq!(
+            duplicate,
+            encode_access_description_der(&access_description(OID_AD_SIGNED_OBJECT, MANIFEST_URI))
+                .unwrap()
+        );
+        assert_eq!(
+            select_manifest_signed_object_location_from_der(
+                MANIFEST_URI,
+                &[duplicate.clone(), duplicate.clone()]
+            )
+            .unwrap(),
+            duplicate
+        );
     }
 
     #[test]

@@ -162,17 +162,11 @@ fn sync_from_notification_snapshot_inner(
     let _write_state_total = timing
         .as_ref()
         .map(|t| t.span_phase("rrdp_write_state_total"));
-    let state = RrdpState {
-        session_id: notif.session_id.to_string(),
-        serial: notif.serial,
-    };
     persist_rrdp_local_state(
         store,
         notification_uri,
-        &state,
-        RrdpSourceSyncState::SnapshotOnly,
-        Some(&notif.snapshot_uri),
-        Some(&hex::encode(notif.snapshot_hash_sha256)),
+        &notif,
+        Some(RrdpSourceSyncState::SnapshotOnly),
     )
     .map_err(RrdpSyncError::Storage)?;
     drop(_write_state_step);

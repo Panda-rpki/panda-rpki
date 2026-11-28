@@ -166,19 +166,43 @@ impl ValidatedManifestMeta {
     }
 }
 
-/// Persistent manifest freshness metadata used by RFC 9286 anti-rollback
-/// checks. It stores no validated object output.
+/// A CA key within a stable TAL public-key namespace, independent of URIs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CaIdentity {
+    pub anchor_namespace: [u8; 32],
+    pub spki_sha256: [u8; 32],
+}
+
+impl CaIdentity {
+    pub fn from_spki(anchor_namespace: [u8; 32], ca_spki_der: &[u8]) -> Self {
+        Self {
+            anchor_namespace,
+            spki_sha256: compute_sha256_32(ca_spki_der),
+        }
+    }
+}
+
+/// Protocol history retained independently of repository membership and CCR.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestAntiRollbackMeta {
+pub struct CaManifestHistory {
+    pub reference_filename: String,
     pub manifest_rsync_uri: String,
     pub manifest_number_be: Vec<u8>,
     pub manifest_this_update: PackTime,
     pub manifest_sha256: Vec<u8>,
     pub updated_at_validation_time: PackTime,
+    pub generation: u64,
 }
 
-impl ManifestAntiRollbackMeta {
+impl CaManifestHistory {
     pub fn validate_internal(&self) -> StorageResult<()> {
+        validate_non_empty("ca_manifest.reference_filename", &self.reference_filename)?;
+        if self.reference_filename.contains('/') || self.generation == 0 {
+            return Err(StorageError::InvalidData {
+                entity: "ca_manifest",
+                detail: "invalid reference filename or zero generation".into(),
+            });
+        }
         validate_non_empty(
             "manifest_anti_rollback.manifest_rsync_uri",
             &self.manifest_rsync_uri,

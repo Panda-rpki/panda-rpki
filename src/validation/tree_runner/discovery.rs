@@ -308,6 +308,7 @@ fn discover_children_from_fresh_snapshot_with_audit_with_issuer_der<P: Publicati
         let child_hash = sha256_hex_from_32(&file.sha256);
         children.push(DiscoveredChildCaInstance {
             handle: CaInstanceHandle {
+                anchor_namespace: issuer.anchor_namespace,
                 depth: 0,
                 tal_id: issuer.tal_id.clone(),
                 parent_manifest_rsync_uri: Some(issuer.manifest_rsync_uri.clone()),
@@ -317,6 +318,7 @@ fn discover_children_from_fresh_snapshot_with_audit_with_issuer_der<P: Publicati
                 effective_as_resources: validated.effective_as_resources.clone(),
                 rsync_base_uri: uris.rsync_base_uri.clone(),
                 manifest_rsync_uri: uris.manifest_rsync_uri.clone(),
+                manifest_sia_uris: uris.manifest_sia_uris.clone(),
                 publication_point_rsync_uri: uris.publication_point_rsync_uri.clone(),
                 rrdp_notification_uri: uris.rrdp_notification_uri.clone(),
             },

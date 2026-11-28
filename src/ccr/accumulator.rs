@@ -129,22 +129,34 @@ impl CcrAccumulator {
         projection: &CcrManifestProjection,
     ) -> Result<(), String> {
         let contribution = CcrManifestContribution::from_projection(projection)?;
-        match self.manifests_by_hash.get(contribution.hash.as_slice()) {
-            Some(existing) if existing != &contribution => {
+        let this_update = contribution.this_update;
+        if let Some(existing) = self.manifests_by_hash.get_mut(contribution.hash.as_slice()) {
+            if existing.size != contribution.size
+                || existing.aki != contribution.aki
+                || existing.manifest_number_be != contribution.manifest_number_be
+                || existing.this_update != this_update
+            {
                 return Err(format!(
-                    "duplicate manifest hash with conflicting content for URI: {}",
+                    "duplicate manifest hash with conflicting immutable fields for URI: {}",
                     contribution.manifest_rsync_uri
                 ));
             }
-            Some(_) => {}
-            None => {
-                self.manifests_by_hash
-                    .insert(contribution.hash.clone(), contribution.clone());
+            existing
+                .subordinate_skis
+                .extend(contribution.subordinate_skis);
+            existing.subordinate_skis.sort_unstable();
+            existing.subordinate_skis.dedup();
+            existing.locations_der.extend(contribution.locations_der);
+            existing.locations_der.sort_unstable();
+            existing.locations_der.dedup();
+            if contribution.manifest_rsync_uri < existing.manifest_rsync_uri {
+                existing.manifest_rsync_uri = contribution.manifest_rsync_uri;
             }
+        } else {
+            self.manifests_by_hash
+                .insert(contribution.hash.clone(), contribution);
         }
-        if contribution.this_update > self.most_recent_update {
-            self.most_recent_update = contribution.this_update;
-        }
+        self.most_recent_update = self.most_recent_update.max(this_update);
         Ok(())
     }
 
@@ -241,5 +253,91 @@ fn add_vec_of_string_stats(values: &Vec<String>, stats: &mut CcrAccumulatorMemor
         stats.string_bytes += value.len() as u64;
         stats.string_capacity_bytes += value.capacity() as u64;
         stats.estimated_heap_bytes += value.capacity() as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ccr::manifest_location::encode_access_description_der;
+    use crate::model::{oid::OID_AD_SIGNED_OBJECT, rc::AccessDescription};
+    use crate::repository::storage::PackTime;
+    use time::{Duration, OffsetDateTime};
+
+    fn projection(name: &str, subordinate_skis: Vec<Vec<u8>>) -> CcrManifestProjection {
+        let uri = format!("rsync://example.test/repo/{name}.mft");
+        let location = encode_access_description_der(&AccessDescription {
+            access_method_oid: OID_AD_SIGNED_OBJECT.into(),
+            access_location: uri.clone(),
+        })
+        .unwrap();
+        CcrManifestProjection {
+            manifest_rsync_uri: uri,
+            manifest_sha256: vec![1; 32],
+            manifest_size: 1000,
+            manifest_ee_aki: vec![2; 20],
+            manifest_number_be: vec![1],
+            manifest_this_update: PackTime::from_utc_offset_datetime(OffsetDateTime::UNIX_EPOCH),
+            manifest_sia_locations_der: vec![location],
+            subordinate_skis,
+        }
+    }
+
+    #[test]
+    fn duplicate_manifest_merges_locations_and_subordinates_in_either_order() {
+        let a = projection("a", vec![vec![1; 20]]);
+        let b = projection("b", vec![vec![2; 20], vec![1; 20]]);
+        let empty = projection("c", vec![]);
+        let fixture = crate::test_support::synthetic_repository();
+        let tal =
+            crate::model::tal::Tal::decode_bytes(&std::fs::read(fixture.tal()).unwrap()).unwrap();
+        let anchor =
+            TrustAnchor::bind_der(tal, &std::fs::read(fixture.trust_anchor()).unwrap(), None)
+                .unwrap();
+        let reduce = |projections: [&CcrManifestProjection; 3]| {
+            let mut accumulator = CcrAccumulator::new(vec![anchor.clone()]);
+            for projection in projections {
+                accumulator.append_manifest_projection(projection).unwrap();
+            }
+            accumulator
+                .finish(OffsetDateTime::UNIX_EPOCH, &[], &[], &[])
+                .unwrap()
+                .mfts
+                .unwrap()
+        };
+        let forward = reduce([&a, &empty, &b]);
+        let reverse = reduce([&b, &empty, &a]);
+        assert_eq!(forward.mis, reverse.mis);
+        assert_eq!(forward.hash, reverse.hash);
+        assert_eq!(forward.mis[0].locations.len(), 3);
+        assert_eq!(forward.mis[0].subordinates, [vec![1; 20], vec![2; 20]]);
+    }
+
+    #[test]
+    fn rejects_conflicting_immutable_manifest_fields() {
+        let original = projection("a", vec![]);
+        let mut accumulator = CcrAccumulator::new(Vec::new());
+        accumulator.append_manifest_projection(&original).unwrap();
+        for mutate in [
+            (|p: &mut CcrManifestProjection| p.manifest_size += 1)
+                as fn(&mut CcrManifestProjection),
+            |p| p.manifest_ee_aki[0] = 3,
+            |p| p.manifest_number_be = vec![2],
+            |p| {
+                p.manifest_this_update = PackTime::from_utc_offset_datetime(
+                    OffsetDateTime::UNIX_EPOCH + Duration::seconds(1),
+                );
+            },
+        ] {
+            let mut conflicting = original.clone();
+            mutate(&mut conflicting);
+            assert!(
+                accumulator
+                    .append_manifest_projection(&conflicting)
+                    .unwrap_err()
+                    .contains("conflicting immutable fields")
+            );
+        }
+        assert_eq!(accumulator.manifests_by_hash.len(), 1);
     }
 }

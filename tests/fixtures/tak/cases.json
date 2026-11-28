@@ -1,0 +1,55 @@
+[
+  {
+    "id": "demo1",
+    "tak": "objects/42AE70A64DA711EDB37796549E174E93.tak",
+    "tal_index": 0,
+    "validation_time": "2024-02-28T16:00:00+00:00",
+    "keys": [
+      "current"
+    ],
+    "historical": {
+      "root": "wayback/38ABA74A4DA711EDB37796549E174E93/20240414182946/root.cer",
+      "mirror_pp": "rpki-testbed.apnic.net/repository/38AC22A64DA711EDB37796549E174E93",
+      "manifest": "wayback/38AC22A64DA711EDB37796549E174E93/20240228151914/jxamuqwVHc1nrLTmbFS2WxCpVxQ.mft",
+      "members": {
+        "jxamuqwVHc1nrLTmbFS2WxCpVxQ.crl": "wayback/38AC22A64DA711EDB37796549E174E93/20240228153353/jxamuqwVHc1nrLTmbFS2WxCpVxQ.crl",
+        "jfcd49ui3EfiLjFTkK5Nf9cijK0.cer": "wayback/38AC22A64DA711EDB37796549E174E93/20240228152140/jfcd49ui3EfiLjFTkK5Nf9cijK0.cer",
+        "42AE70A64DA711EDB37796549E174E93.tak": "objects/42AE70A64DA711EDB37796549E174E93.tak"
+      }
+    }
+  },
+  {
+    "id": "demo2",
+    "tak": "objects/B7C2334E4DA911EDAF862D5A9E174E93.tak",
+    "tal_index": 1,
+    "validation_time": "2024-02-28T16:00:00+00:00",
+    "keys": [
+      "current",
+      "successor"
+    ],
+    "successor_same_spki": true,
+    "successor_uri": "rsync://example.invalid/root.cer"
+  },
+  {
+    "id": "demo3",
+    "tak": "objects/05F53BCE4DAA11EDB9AC0C5B9E174E93.tak",
+    "tal_index": 2,
+    "validation_time": "2024-04-19T04:00:00+00:00",
+    "keys": [
+      "current",
+      "successor"
+    ],
+    "successor_same_spki": false,
+    "successor_uri": "rsync://rpki-testbed.apnic.net/repository/F785A7404DA911EDB9AC0C5B9E174E93/root.cer",
+    "historical": {
+      "root": "wayback/ED9D5F8E4DA911EDB9AC0C5B9E174E93/20240415161540/root.cer",
+      "mirror_pp": "rpki-testbed.apnic.net/repository/ED9D6A424DA911EDB9AC0C5B9E174E93",
+      "manifest": "wayback/ED9D6A424DA911EDB9AC0C5B9E174E93/20240419031842/CMSF_KijWfKtCUfoD80fSFKTTY8.mft",
+      "members": {
+        "CMSF_KijWfKtCUfoD80fSFKTTY8.crl": "wayback/ED9D6A424DA911EDB9AC0C5B9E174E93/20240419033452/CMSF_KijWfKtCUfoD80fSFKTTY8.crl",
+        "7xPl6jE5ZAZEq6nulsV_78MPcT0.cer": "wayback/ED9D6A424DA911EDB9AC0C5B9E174E93/20240420134840/7xPl6jE5ZAZEq6nulsV_78MPcT0.cer",
+        "05F53BCE4DAA11EDB9AC0C5B9E174E93.tak": "objects/05F53BCE4DAA11EDB9AC0C5B9E174E93.tak"
+      }
+    }
+  }
+]

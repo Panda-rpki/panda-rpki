@@ -1,0 +1,293 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      major_minor: ${{ steps.meta.outputs.major_minor }}
+      image_name_lower: ${{ steps.meta.outputs.image_name_lower }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate tag and Cargo.toml version
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?", tag)
+          if not m:
+              raise SystemExit(f"Invalid release tag format: {tag}")
+          version = tag[1:]
+          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          cargo_ver = cargo["package"]["version"]
+          if cargo_ver != version:
+              raise SystemExit(f"Tag version {version} != Cargo.toml version {cargo_ver}")
+          is_prerelease = "true" if "-" in version else "false"
+          major_minor = f"v{m.group(1)}.{m.group(2)}"
+          image_lower = os.environ["IMAGE_NAME"].lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+              fh.write(f"is_prerelease={is_prerelease}\n")
+              fh.write(f"major_minor={major_minor}\n")
+              fh.write(f"image_name_lower={image_lower}\n")
+          PY
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.92.0
+          components: rustfmt
+      - run: python3 tools/check_format.py
+      - run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - run: python3 tools/dependency_notices.py --check
+
+  binary:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.92.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev pkg-config python3-cryptography openssl ripgrep curl rsync time
+      - name: Build release binary
+        run: cargo build --locked --release --bin panda-rpki
+      - name: Verify release binary
+        run: |
+          target/release/panda-rpki --version
+          target/release/panda-rpki --help
+      - name: Package binary tarball and SBOM
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          mkdir -p dist
+          PKG_NAME="panda-rpki-${TAG}-x86_64-unknown-linux-gnu"
+          STAGE="dist/${PKG_NAME}"
+          mkdir -p "${STAGE}/docs"
+          cp target/release/panda-rpki "${STAGE}/panda-rpki"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "${STAGE}/"
+          cp docs/third-party-licenses.txt "${STAGE}/docs/third-party-licenses.txt"
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          rm -rf "${STAGE}"
+
+          cargo metadata --locked --format-version 1 > "dist/panda-rpki-${TAG}-cargo-metadata.json"
+
+          {
+            echo "tag=${TAG}"
+            echo "source_commit=${GITHUB_SHA}"
+            echo "target=x86_64-unknown-linux-gnu"
+            echo "runner_os=$(lsb_release -ds 2>/dev/null || uname -sr)"
+            echo "glibc=$(ldd --version | head -n 1)"
+            echo "rustc=$(rustc --version)"
+            echo "cargo=$(cargo --version)"
+            echo "built_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "dist/panda-rpki-${TAG}-build-info.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-binary
+          path: dist/
+
+  docker:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.image_meta.outputs.image_ref }}
+      image_tags: ${{ steps.image_meta.outputs.image_tags }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-cryptography openssl ripgrep
+      - name: Compute Docker tags
+        id: image_meta
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          MAJOR_MINOR: ${{ needs.verify.outputs.major_minor }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
+          IMAGE_LOWER: ${{ needs.verify.outputs.image_name_lower }}
+        run: |
+          IMAGE_REF="${REGISTRY}/${IMAGE_LOWER}"
+          TAGS="${IMAGE_REF}:${TAG}"
+          if [ "${IS_PRERELEASE}" = "false" ]; then
+            TAGS="${TAGS},${IMAGE_REF}:${MAJOR_MINOR},${IMAGE_REF}:latest"
+          fi
+          {
+            echo "image_ref=${IMAGE_REF}"
+            echo "image_tags=${TAGS}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Build local image for pre-publish E2E check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: panda-rpki:release-verify
+          cache-from: type=gha,scope=docker-release
+          cache-to: type=gha,mode=max,scope=docker-release
+      - name: Smoke and synthetic Docker E2E
+        run: |
+          docker run --rm panda-rpki:release-verify --version
+          docker run --rm panda-rpki:release-verify --help
+          bash tests/synthetic_docker_e2e.sh
+        env:
+          PANDA_RPKI_TEST_IMAGE: panda-rpki:release-verify
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "${REGISTRY}" -u "${{ github.actor }}" --password-stdin
+      - name: Push release image to GHCR
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image_meta.outputs.image_tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.tag }}
+            org.opencontainers.image.licenses=BSD-3-Clause
+          cache-from: type=gha,scope=docker-release
+      - name: Record container provenance
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          IMAGE_REF: ${{ steps.image_meta.outputs.image_ref }}
+          IMAGE_TAGS: ${{ steps.image_meta.outputs.image_tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p docker-dist
+          BUILD_BASE_DIGEST=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' rust:1.92-bookworm | tr -d '"' || echo "unknown")
+          RUNTIME_BASE_DIGEST=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' debian:bookworm-slim | tr -d '"' || echo "unknown")
+          {
+            echo "image_ref=${IMAGE_REF}"
+            echo "image_digest=${DIGEST}"
+            echo "immutable_ref=${IMAGE_REF}@${DIGEST}"
+            echo "tags=${IMAGE_TAGS}"
+            echo "platform=linux/amd64"
+            echo "build_base_image=rust:1.92-bookworm@${BUILD_BASE_DIGEST}"
+            echo "runtime_base_image=debian:bookworm-slim@${RUNTIME_BASE_DIGEST}"
+          } > "docker-dist/panda-rpki-${TAG}-container-info.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-docker
+          path: docker-dist/
+
+  publish_draft_release:
+    needs: [verify, binary, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS and draft release notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          IMAGE_REF: ${{ needs.docker.outputs.image_ref }}
+          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          (cd release-assets && sha256sum * > "panda-rpki-${TAG}-SHA256SUMS")
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          image_ref = os.environ["IMAGE_REF"]
+          image_digest = os.environ["IMAGE_DIGEST"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          pattern = re.compile(
+              rf"^##\s+v?{re.escape(version)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          body = m.group(1).strip() if m else f"Release {tag}."
+
+          container_info = Path(f"release-assets/panda-rpki-{tag}-container-info.txt").read_text(encoding="utf-8").strip()
+          build_info = Path(f"release-assets/panda-rpki-{tag}-build-info.txt").read_text(encoding="utf-8").strip()
+
+          notes = "\n".join([
+              "## What's Changed",
+              "",
+              body,
+              "",
+              "## Artifacts",
+              "",
+              f"- **Linux x86-64 binary**: `panda-rpki-{tag}-x86_64-unknown-linux-gnu.tar.gz` (includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `docs/third-party-licenses.txt`)",
+              "- **Container image (GHCR, `linux/amd64`)**:",
+              "  ```bash",
+              f"  docker pull {image_ref}:{tag}",
+              "  # Immutable digest:",
+              f"  docker pull {image_ref}@{image_digest}",
+              "  ```",
+              f"- **Checksums & Dependency Inventory**: `panda-rpki-{tag}-SHA256SUMS`, `panda-rpki-{tag}-cargo-metadata.json`",
+              "",
+              "<details>",
+              "<summary>Build & Container Provenance</summary>",
+              "",
+              "```text",
+              build_info,
+              "",
+              container_info,
+              "```",
+              "</details>",
+              "",
+          ])
+          Path("release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+      - name: Create or update Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --draft --title "panda-rpki ${TAG}" --notes-file release-notes.md "${EXTRA_ARGS[@]}"
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --draft \
+              --verify-tag \
+              --title "panda-rpki ${TAG}" \
+              --notes-file release-notes.md \
+              "${EXTRA_ARGS[@]}"
+          fi

@@ -232,9 +232,14 @@ pub struct TaConstraints {
     allow_asn: IntervalIndex<AsInterval>,
     deny_asn: IntervalIndex<AsInterval>,
     warnings: Vec<String>,
+    cache_fingerprint: String,
 }
 
 impl TaConstraints {
+    pub(crate) fn cache_fingerprint(&self) -> &str {
+        &self.cache_fingerprint
+    }
+
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let contents = std::fs::read_to_string(path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
@@ -324,8 +329,19 @@ impl TaConstraints {
         normalize_as_intervals("allow AS", &mut allow_asn, &mut warnings);
         normalize_as_intervals("deny AS", &mut deny_asn, &mut warnings);
 
+        use sha2::Digest;
+        let cache_fingerprint = hex::encode(sha2::Sha256::digest(
+            format!(
+                "{:?}",
+                (
+                    &allow_v4, &deny_v4, &allow_v6, &deny_v6, &allow_asn, &deny_asn,
+                )
+            )
+            .as_bytes(),
+        ));
         Ok(Self {
             source,
+            cache_fingerprint,
             allow_v4: IntervalIndex::new(allow_v4),
             deny_v4: IntervalIndex::new(deny_v4),
             allow_v6: IntervalIndex::new(allow_v6),

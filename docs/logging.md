@@ -1,6 +1,6 @@
 # Diagnostic logging
 
-For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md)。
+For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md).
 
 The validator writes diagnostics to stderr. Under daemon, that stream is saved
 as `runs/run_XXXXXX/validator.log`; it contains all enabled levels, not only errors.
@@ -57,7 +57,7 @@ The source line in this example is illustrative; actual logs report the compiled
 | validation_failed, command_failed | error | Run/command failure, with error and elapsed time where available |
 | validation_stage_started/completed/failed | info/error | State store, setup, TA discovery, online validation, output, CSV conversion |
 | validation_progress | info | Default every 10s, independent of blocked network/store calls |
-| trust_anchor_started/completed/failed | info/error | One pair per TAL, fatal failure includes TAL ID |
+| trust_anchor_started/completed/failed | info/warn/error | Anchor start and completion at info, refresh or binding failure at warn, and fatal root discovery failure at error |
 | validation_warnings | warn | Existing final total, not a declaration that the run failed |
 | validation_warning_category | info | Category count and up to three redacted 1KiB examples |
 | validation_warning_detail | debug | Full warning message and context |
@@ -67,6 +67,20 @@ The source line in this example is illustrative; actual logs report the compiled
 | rrdp_sync_selected | debug | Actual snapshot/delta/unchanged selection, reason, serial/session |
 | rrdp_download_completed | debug | Snapshot/delta decoded payload bytes, not wire traffic |
 | rrdp_cross_origin_rejected, rrdp_delta_fallback | warn | Protocol security rejection / delta application fallback |
+| `rrdp_session_desynchronized` | warn | A delta hash changed within the RRDP session. Recovery uses the current snapshot. Fields include `notify_uri`, `session_id`, `serial`, `old_hash`, `new_hash`, `recovery` and `rfc`. |
+| `rrdp_failed_fallback_rsync` | warn | RRDP synchronization failed and rsync fallback is attempted. Fields include `notify_uri`, `rsync_base_uri` and `rrdp_error`. |
+| `ta_certificate_selected` | info | RFC 10097 §2 comparison preferred the cached TA after a successful fetch. Fields include `tal_id`, `source` (cache) and `reason`. |
+| `ta_refresh_failed` | warn | Failed automatic TA refresh used a valid cached certificate. Fields include `tal_id`, `error` and `fallback` (valid_cache). |
+| `manifest_filename_changed` | warn | RFC 9981 manifest filename change. Also counted in `security_policy` validation warnings, including when the candidate later fails. Fields include `manifest_rsync_uri`, `message` and `candidate_accepted` (null at detection). |
+| `failed_fetch_cache_reused` | warn | RFC 9286 §6.6 reuse of a still-valid cached publication point. Fields include `manifest_rsync_uri`, `verified_at`, `effective_until`, `repo_sync_phase` and `children`. |
+| `ca_traversal_skipped` | warn | A per-path cycle or per-certificate resource-variant limit prevented traversal. Fields include `manifest_rsync_uri` and `reason`. |
+| `constraint_warning` | warn | Overlapping rules within the same TA allow or deny list were normalized without blocking startup. The `reason` describes the overlap. |
+| `tak_short_acceptance_period` | warn | `tak-acceptance-secs` is below the 30-day default. Fields include `acceptance_secs`, `default_acceptance_secs` and `note`. |
+| `tak_manual_reset` | info | An operator TAL change reset TAK state for `tal_id`. |
+| `tak_transition` | info | TAK candidate or state transition recorded. Carries the transition record. |
+| `tak_successor_deferred` | info | The preliminary pass deferred successor validation for an isolated probe. Fields include `tal_id` and `manifest_rsync_uri`. |
+| `tak_ignored` | warn | An invalid TAK was ignored without invalidating the publication point. Fields include `tal_id` and `error`. |
+| `publication_bookkeeping_failed` | warn | Non-fatal bookkeeping failure after an atomic publication commit. See the `error` field. |
 | repo_terminal_failure | warn | Failed publication point, not a fatal command error |
 | http_fetch_slow, rsync_sync_slow, phase2_*_slow | debug | Detailed slow operations, aggregated into info progress |
 | phase1_repo_* | debug | Repository task scheduling and worker decisions |

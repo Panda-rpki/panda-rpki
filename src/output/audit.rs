@@ -1,9 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 use crate::validation::policy::Policy;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditObjectKind {
     Manifest,
@@ -15,7 +15,7 @@ pub enum AuditObjectKind {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditObjectResult {
     Ok,
@@ -23,7 +23,7 @@ pub enum AuditObjectResult {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectAuditEntry {
     pub rsync_uri: String,
     pub sha256_hex: String,
@@ -33,7 +33,7 @@ pub struct ObjectAuditEntry {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditWarning {
     pub message: String,
     pub category: String,
@@ -110,7 +110,7 @@ impl From<&crate::output::report::Warning> for AuditWarning {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationPointAudit {
     /// Monotonic node ID assigned by the traversal engine.
     ///
@@ -148,7 +148,7 @@ pub struct PublicationPointAudit {
     pub objects: Vec<ObjectAuditEntry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredFrom {
     pub parent_manifest_rsync_uri: String,
     pub child_ca_certificate_rsync_uri: String,

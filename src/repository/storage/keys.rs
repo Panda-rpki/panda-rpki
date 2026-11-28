@@ -20,8 +20,20 @@ pub(super) fn raw_blob_key(sha256_hex: &str) -> String {
     format!("{RAW_BLOB_KEY_PREFIX}{sha256_hex}")
 }
 
-pub(super) fn manifest_anti_rollback_key(manifest_rsync_uri: &str) -> String {
-    format!("{MANIFEST_ANTI_ROLLBACK_KEY_PREFIX}{manifest_rsync_uri}")
+pub(super) fn ca_manifest_key(identity: &super::CaIdentity) -> String {
+    format!(
+        "ca_manifest:{}:{}",
+        hex::encode(identity.anchor_namespace),
+        hex::encode(identity.spki_sha256)
+    )
+}
+
+pub(super) fn ca_cache_prefix(identity: &super::CaIdentity) -> String {
+    format!("{}:", ca_manifest_key(identity))
+}
+
+pub(super) fn ca_cache_key(identity: &super::CaIdentity, context_hash: &str) -> String {
+    format!("{}{context_hash}", ca_cache_prefix(identity))
 }
 
 pub(super) fn rrdp_source_key(notify_uri: &str) -> String {
@@ -94,7 +106,7 @@ pub(super) fn validate_manifest_number_be(field: &'static str, value: &[u8]) -> 
             detail: "must not be empty".to_string(),
         });
     }
-    if value.len() > 20 {
+    if value.len() > 20 || (value.len() == 20 && value[0] & 0x80 != 0) {
         return Err(StorageError::InvalidData {
             entity: field,
             detail: "must be at most 20 octets".to_string(),

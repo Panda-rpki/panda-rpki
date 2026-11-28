@@ -1,8 +1,8 @@
 # Getting started
 
-For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md)。
+For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md).
 
-Panda RPKI v0.1.0 is a Linux command-line application. You can use Docker without
+Panda RPKI is a Linux command-line application. You can use Docker without
 installing Rust, or build a native binary. It requires outbound HTTPS to RPKI
 repositories, a writable state directory, and enough disk space for repository
 objects and outputs. Resource use depends on the selected trust anchors.
@@ -44,9 +44,12 @@ Follow the [README Quick start](../README.md#quick-start). The only application
 argument is `--config`; all paths, anchors, workers and logging belong in that
 TOML file. It creates `output/summary.json`, `output/vrps.csv` and
 `output/result.ccr`. State is retained under `state/repository/repository-db/` and the
-automatic TA cache is a sibling `state/repository.ta-cache/` directory.
+automatic TA cache is a sibling `state/repository.ta-cache/` directory. The
+sibling `state/repository.trust-anchors/` directory persists TAK state.
 
 ## Build from source
+
+See [development.md](development.md) for formatting, clippy, and test verification commands.
 
 Install Rust 1.92 or newer. On Debian/Ubuntu, native build dependencies include:
 
@@ -83,5 +86,5 @@ target/release/panda-rpki validate --config validate.toml
 Use `validate --config validate.toml --check-config` before a run for a read-only local check, or
 `validate --config validate.toml --print-config` to inspect absolute paths, defaults and field sources.
 
-For tests, install `python3-cryptography` and `openssl`. See
+For tests, install `python3-cryptography`, `openssl` and `ripgrep`. See
 [Development](development.md) and [Usage](usage.md) for next steps.

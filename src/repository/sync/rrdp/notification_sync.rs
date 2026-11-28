@@ -123,37 +123,71 @@ fn sync_from_notification_inner(
         "delta_chain_unavailable"
     };
 
-    if let Some(s) = same_session_state {
-        if s.serial == notif.serial {
-            log_selection("unchanged", "same_session_and_serial");
-            let _hydrate_step = timing
-                .as_ref()
-                .map(|t| t.span_rrdp_repo_step(notification_uri, "hydrate_current_index"));
-            let _hydrate_total = timing
-                .as_ref()
-                .map(|t| t.span_phase("rrdp_hydrate_current_index_total"));
-            let hydrated = hydrate_current_repo_index_from_rrdp_members(
-                store,
-                notification_uri,
-                current_repo_index,
-            )?;
-            drop(_hydrate_step);
-            drop(_hydrate_total);
-            if let Some(t) = timing.as_ref() {
-                t.record_count("rrdp_current_index_hydrated_objects_total", hydrated as u64);
-            }
-            return Ok(0);
+    if let Some(s) = same_session_state
+        && s.serial > notif.serial
+    {
+        return Err(RrdpError::NotificationSerialRollback {
+            old: s.serial,
+            new: notif.serial,
         }
-        if s.serial > notif.serial {
-            return Err(RrdpError::NotificationSerialRollback {
-                old: s.serial,
-                new: notif.serial,
-            }
-            .into());
+        .into());
+    }
+
+    // RFC 9697 §3–5: compare references before either the noop fast path or
+    // fetching a new delta. Old delta files do not need to be downloaded.
+    let mutation = same_session_state.and_then(|previous| {
+        notif.deltas.iter().find_map(|delta| {
+            previous
+                .delta_hashes
+                .get(&delta.serial)
+                .filter(|old_hash| **old_hash != delta.hash_sha256)
+                .map(|old_hash| (delta.serial, *old_hash, delta.hash_sha256))
+        })
+    });
+    if let Some((serial, old_hash, new_hash)) = mutation {
+        snapshot_reason = "session_desynchronized";
+        crate::logging::emit(
+            crate::logging::Level::Warn,
+            "rrdp_session_desynchronized",
+            || {
+                serde_json::json!({
+                    "notify_uri": notification_uri, "session_id": notif.session_id.to_string(),
+                    "serial": serial, "old_hash": hex::encode(old_hash), "new_hash": hex::encode(new_hash),
+                    "recovery": "snapshot", "rfc": "RFC 9697 §3–5",
+                })
+            },
+        );
+        if let Some(t) = timing.as_ref() {
+            t.record_count("rrdp_session_desynchronization_total", 1);
         }
     }
 
-    if let Some(s) = same_session_state {
+    if let Some(s) = same_session_state.filter(|_| mutation.is_none())
+        && s.serial == notif.serial
+    {
+        log_selection("unchanged", "same_session_and_serial");
+        let _hydrate_step = timing
+            .as_ref()
+            .map(|t| t.span_rrdp_repo_step(notification_uri, "hydrate_current_index"));
+        let _hydrate_total = timing
+            .as_ref()
+            .map(|t| t.span_phase("rrdp_hydrate_current_index_total"));
+        let hydrated = hydrate_current_repo_index_from_rrdp_members(
+            store,
+            notification_uri,
+            current_repo_index,
+        )?;
+        drop(_hydrate_step);
+        drop(_hydrate_total);
+        if let Some(t) = timing.as_ref() {
+            t.record_count("rrdp_current_index_hydrated_objects_total", hydrated as u64);
+        }
+        persist_rrdp_local_state(store, notification_uri, &notif, None)
+            .map_err(RrdpSyncError::Storage)?;
+        return Ok(0);
+    }
+
+    if let Some(s) = same_session_state.filter(|_| mutation.is_none()) {
         // RFC 8182 §3.4.1: if session matches, MAY use deltas when a contiguous chain from the
         // last processed serial to the current serial can be processed (i.e. deltas cover the gap).
         let want_first = s.serial + 1;
@@ -273,17 +307,11 @@ fn sync_from_notification_inner(
                         let _write_state_total = timing
                             .as_ref()
                             .map(|t| t.span_phase("rrdp_write_state_total"));
-                        let new_state = RrdpState {
-                            session_id: notif.session_id.to_string(),
-                            serial: notif.serial,
-                        };
                         persist_rrdp_local_state(
                             store,
                             notification_uri,
-                            &new_state,
-                            RrdpSourceSyncState::DeltaReady,
-                            Some(&notif.snapshot_uri),
-                            Some(&hex::encode(notif.snapshot_hash_sha256)),
+                            &notif,
+                            Some(RrdpSourceSyncState::DeltaReady),
                         )
                         .map_err(RrdpSyncError::Storage)?;
                         drop(_write_state_step);
@@ -394,17 +422,11 @@ fn sync_from_notification_inner(
     let _write_state_total = timing
         .as_ref()
         .map(|t| t.span_phase("rrdp_write_state_total"));
-    let new_state = RrdpState {
-        session_id: notif.session_id.to_string(),
-        serial: notif.serial,
-    };
     persist_rrdp_local_state(
         store,
         notification_uri,
-        &new_state,
-        RrdpSourceSyncState::SnapshotOnly,
-        Some(&notif.snapshot_uri),
-        Some(&hex::encode(notif.snapshot_hash_sha256)),
+        &notif,
+        Some(RrdpSourceSyncState::SnapshotOnly),
     )
     .map_err(RrdpSyncError::Storage)?;
     drop(_write_state_step);

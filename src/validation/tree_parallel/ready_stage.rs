@@ -78,7 +78,8 @@ fn start_queued_ca_instances(
     ready_queue: &mut VecDeque<ReadyCaInstance>,
     ca_waiting_repo_by_identity: &mut HashMap<RepoIdentity, Vec<QueuedCaInstance>>,
     finished: &mut Vec<FinishedPublicationPoint>,
-    visited_manifest_uris: &mut HashSet<String>,
+    traversal_guard: &mut TraversalGuard,
+    traversal_warnings: &mut Vec<(u64, Warning)>,
     instances_started: &mut usize,
     config: &TreeRunConfig,
 ) {
@@ -86,13 +87,34 @@ fn start_queued_ca_instances(
         let Some(node) = ca_queue.pop_front() else {
             break;
         };
-        if !visited_manifest_uris.insert(node.handle.manifest_rsync_uri.clone()) {
-            continue;
-        }
         if !ca_depth_is_allowed(config, node.handle.depth) {
             continue;
         }
+        let decision = traversal_guard.admit_start(node.id, &node.handle);
+        if decision != AdmitDecision::Admit {
+            traversal_warnings.extend(
+                decision
+                    .warning(&node.handle.manifest_rsync_uri)
+                    .map(|warning| (node.id, warning)),
+            );
+            continue;
+        }
         *instances_started += 1;
+        if node.handle.is_cache_only() {
+            ready_queue.push_back(ReadyCaInstance {
+                node,
+                ready_enqueued_at: Instant::now(),
+                repo_outcome: RepoSyncRuntimeOutcome {
+                    repo_sync_ok: false,
+                    repo_sync_err: None,
+                    repo_sync_source: Some("cache".into()),
+                    repo_sync_phase: Some("cache_only".into()),
+                    repo_sync_duration_ms: 0,
+                    warnings: Vec::new(),
+                },
+            });
+            continue;
+        }
         match repo_runtime.request_publication_point_repo(&node.handle, 0) {
             Ok(RepoSyncRequestStatus::Ready { mut outcome, .. }) => {
                 // Ready here means this CA is reusing repo work that has already completed
@@ -138,6 +160,15 @@ fn compute_ready_publication_point_stage(
         ready_queue_len_after_pop,
         ..ReadyStageMetrics::default()
     };
+    if ready.node.handle.is_cache_only() {
+        return (
+            StageOutcome::FreshError(Box::new(FreshErrorOutcome {
+                ready,
+                publication_point_started,
+            })),
+            metrics,
+        );
+    }
     let mut warnings = ready.repo_outcome.warnings.clone();
     let repo_outcome = ready.repo_outcome.clone();
     let stage_fresh_started = Instant::now();
@@ -268,9 +299,13 @@ fn compute_ready_publication_point_stage(
             metrics.complete_count = 1;
             metrics.roa_tasks = objects.stats.roa_total;
             metrics.aspa_objects = objects.stats.aspa_total;
-            objects
-                .router_keys
-                .extend(fresh_stage.discovered_router_keys.clone());
+            if objects.stats.publication_point_dropped {
+                metrics.discovered_children = 0;
+            } else {
+                objects
+                    .router_keys
+                    .extend(fresh_stage.discovered_router_keys.clone());
+            }
             (
                 StageOutcome::Complete(Box::new(CompleteOutcome {
                     ready,
@@ -319,6 +354,8 @@ fn apply_ready_publication_point_stage(
     inflight_publication_points: &mut HashMap<u64, InflightPublicationPoint>,
     pending_finalization: &mut VecDeque<FinalizeTask>,
     finished: &mut Vec<FinishedPublicationPoint>,
+    traversal_guard: &mut TraversalGuard,
+    traversal_warnings: &mut Vec<(u64, Warning)>,
     outcome: StageOutcome,
     mut metrics: ReadyStageMetrics,
     config: &TreeRunConfig,
@@ -343,6 +380,8 @@ fn apply_ready_publication_point_stage(
                     ca_queue,
                     &ready.node,
                     config,
+                    traversal_guard,
+                    traversal_warnings,
                     result.discovered_children.clone(),
                 );
                 metrics.child_enqueue_ms = elapsed_ms(child_enqueue_started);
@@ -374,15 +413,19 @@ fn apply_ready_publication_point_stage(
                 objects,
             } = *outcome;
             let repo_outcome = ready.repo_outcome.clone();
-            let child_enqueue_started = Instant::now();
-            enqueue_discovered_children(
-                next_id,
-                ca_queue,
-                &ready.node,
-                config,
-                fresh_stage.discovered_children.clone(),
-            );
-            metrics.child_enqueue_ms = elapsed_ms(child_enqueue_started);
+            if !objects.stats.publication_point_dropped {
+                let child_enqueue_started = Instant::now();
+                enqueue_discovered_children(
+                    next_id,
+                    ca_queue,
+                    &ready.node,
+                    config,
+                    traversal_guard,
+                    traversal_warnings,
+                    fresh_stage.discovered_children.clone(),
+                );
+                metrics.child_enqueue_ms = elapsed_ms(child_enqueue_started);
+            }
             // The finalize no longer runs synchronously here: the publication
             // point is queued for the shared finalize worker through the same
             // pending_finalization path (queue capacity backpressure and
@@ -448,6 +491,8 @@ fn apply_ready_publication_point_stage(
                 ca_queue,
                 &ready.node,
                 config,
+                traversal_guard,
+                traversal_warnings,
                 fresh_stage.discovered_children.clone(),
             );
             metrics.child_enqueue_ms = elapsed_ms(child_enqueue_started);
@@ -512,6 +557,8 @@ fn apply_ready_publication_point_stage(
                 ca_queue,
                 &ready.node,
                 config,
+                traversal_guard,
+                traversal_warnings,
                 fresh_stage.discovered_children.clone(),
             );
             metrics.child_enqueue_ms = elapsed_ms(child_enqueue_started);
@@ -642,25 +689,21 @@ fn enqueue_discovered_children(
     ca_queue: &mut VecDeque<QueuedCaInstance>,
     parent: &QueuedCaInstance,
     config: &TreeRunConfig,
-    mut children: Vec<DiscoveredChildCaInstance>,
+    traversal_guard: &mut TraversalGuard,
+    traversal_warnings: &mut Vec<(u64, Warning)>,
+    children: Vec<DiscoveredChildCaInstance>,
 ) {
     let Some(child_depth) = next_allowed_ca_depth(config, parent.handle.depth) else {
         return;
     };
 
-    children.sort_by(|a, b| {
-        a.handle
-            .manifest_rsync_uri
-            .cmp(&b.handle.manifest_rsync_uri)
-            .then_with(|| {
-                a.discovered_from
-                    .child_ca_certificate_rsync_uri
-                    .cmp(&b.discovered_from.child_ca_certificate_rsync_uri)
-            })
-    });
+    let (children, fanout_warnings) =
+        traversal_guard.filter_parent_children_fanout(&parent.handle.manifest_rsync_uri, children);
+    traversal_warnings.extend(fanout_warnings.into_iter().map(|w| (parent.id, w)));
     for child in children {
         let mut handle = child.handle.with_depth(child_depth);
         handle.parent_manifest_rsync_uri = Some(parent.handle.manifest_rsync_uri.clone());
+        traversal_guard.register_node(*next_id, Some(parent.id), &handle);
         ca_queue.push_back(QueuedCaInstance {
             id: *next_id,
             handle,

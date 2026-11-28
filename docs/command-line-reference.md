@@ -1,6 +1,6 @@
 # Command-line reference
 
-For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md)。
+For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md).
 
 Runtime settings come from one explicit TOML file; the binary does not read `PANDA_RPKI_LOG_*` overrides and
 does not accept legacy validation flags.
@@ -56,13 +56,18 @@ unique. `constraints` defaults to a same-stem `.constraints` file beside the
 TAL. Automatic TA refresh supports HTTPS and rsync, validates the TAL binding,
 signature and current validity, and stores a keyed cache at
 `<rrdp-state-dir>.ta-cache/`. `allow-valid-cache` may use a still-valid cached
-certificate when refresh fails and marks the run partial; `require-fresh` does
-not fall back.
+certificate when refresh fails and marks the run partial. `require-fresh`
+disables failed-refresh fallback. A successful refresh can still prefer a
+revalidated cached certificate under the [RFC 10097 §2 selection rules](configuration.md#5-anchor-fields)
+without degrading the result or incrementing `taCacheFallbackCount`.
 
 The remaining common keys and defaults are:
 
 | Key | Default |
 | --- | ---: |
+| `ta-constraints-enabled` | `true` |
+| `tak-acceptance-secs` | `2592000` (30 days). Zero is rejected. Smaller positive values warn. |
+| `tak-state-dir` | Omitted. Validate uses `<rrdp-state-dir>.trust-anchors`; daemon uses `<state-root>/state.trust-anchors`. |
 | `max-ca-depth` | 64 |
 | `http-timeout-secs` | 10 (0 is normalized to 1) |
 | `rrdp-snapshot-timeout-secs` | 600 (0 is normalized to 1) |
@@ -109,10 +114,16 @@ artifacts are ready. `resultStatus` is `success`, `partial` or `failed`:
 | partial | 0 | 3 |
 | failed | 2 | 2 |
 
-`summary.json` adds `trustAnchors`, `taFailedCount`,
-`repositoryFailedCount`, `taCacheFallbackCount`, `resultStatus` and
-`publicationStatus`. A cache fallback or a failed anchor makes an otherwise
-complete artifact set partial; rejected objects alone do not.
+`summary.json` includes `trustAnchors`, whose entries report `source`,
+`refreshFailed` and, when available, `selectionReason`. It also reports
+`taConstraintsEnabled`, `taConstraintsApplied`, `trustAnchorKeyTransitions`,
+`resultStatus` and `publicationStatus`. A minimal summary after an early
+failure may omit `trustAnchorKeyTransitions`.
+
+An otherwise completed run is partial if any of `taFailedCount`,
+`repositoryFailedCount`, `rejected_manifests`, `taCacheFallbackCount` or
+`failed_fetch_cached` is positive. Non-manifest rejections such as ROAs,
+ASPAs or CRLs do not on their own make it partial.
 
 With `publish-dir`, only a complete success is copied to an immutable run:
 
@@ -130,8 +141,16 @@ runs according to `retain-runs` while preserving the latest pointer.
 
 ## Configuration lifecycle
 
-TAL files are never auto-updated. Omitting an anchor's `ta` field refreshes its
+TAL files are maintained by the operator. Accepted RFC 9691 TAK migrations
+persist in `tak-state-dir` without editing those files. See [TAK operations](trust-anchor-keys.md).
+Omitting an anchor's `ta` field refreshes its
 TA certificate on each cycle; providing `ta` selects fixed mode. TOML is read
 once at process start. Put `log-format = "text"` and `ta-refresh-policy` at the
 top level, before any `[[anchors]]` tables. See [Docker reload steps](docker.md#graceful-stop-edit-and-reload)
 and [complete container TOML examples](../docker/examples/README.md).
+
+Manifest failed-fetch can retain still-valid, previously validated results from
+persistent state. `summary.json.failed_fetch_cached` counts publication points
+using those results. Such a run remains partial and leaves
+`publish-dir/latest` and `state-root/latest` unchanged. See [failed-fetch recovery](failed-fetch.md) for validity
+bounds, policy changes and cached-subtree behaviour.

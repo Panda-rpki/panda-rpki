@@ -109,6 +109,11 @@ pub struct Policy {
     /// are intentionally CLI/runtime-only rather than policy-file input.
     #[serde(skip)]
     pub ta_constraints: TaConstraintsByTal,
+    /// Per-attempt root validation facts, never a policy-file input.
+    #[serde(skip)]
+    pub tak_observations_dir: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub tak_defer_successors: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

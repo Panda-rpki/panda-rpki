@@ -50,3 +50,4 @@ fn opening_an_unsupported_state_schema_fails_without_rewriting() {
 include!("tests_parts/repository.rs");
 include!("tests_parts/rrdp.rs");
 include!("tests_parts/object_loading.rs");
+include!("tests_parts/manifest_history.rs");

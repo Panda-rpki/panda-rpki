@@ -368,6 +368,10 @@ pub fn run_root_from_tal_url_once(
 
     let run = run_publication_point_once(
         store,
+        &<sha2::Sha256 as sha2::Digest>::digest(
+            &discovery.trust_anchor.tal.subject_public_key_info_der,
+        )
+        .into(),
         policy,
         discovery.ca_instance.rrdp_notification_uri.as_deref(),
         &discovery.ca_instance.rsync_base_uri,

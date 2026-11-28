@@ -214,8 +214,8 @@ impl RpkixCrl {
         })
     }
 
-    /// Decode a DER-encoded X.509 v2 CRL and enforce the RPKI profile constraints from
-    /// `specs/prepare/data_models/04_crl.md` (RFC 6487 §5; RFC 9829 §3.1; RFC 5280 §5.1).
+    /// Decode a DER-encoded X.509 v2 CRL and enforce the RPKI profile constraints
+    /// from RFC 6487 §5, RFC 9829 §3.1, and RFC 5280 §5.1.
     pub fn decode_der(der: &[u8]) -> Result<Self, CrlDecodeError> {
         Ok(Self::parse_der(der)?.validate_profile()?)
     }

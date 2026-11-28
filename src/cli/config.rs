@@ -25,6 +25,13 @@ pub struct Config {
     pub mode: String,
     pub anchors: Vec<Anchor>,
     pub ta_refresh_policy: String,
+    /// Persistent TAK state, independent of replaceable RRDP repository data.
+    pub tak_state_dir: Option<PathBuf>,
+    /// RFC 9691 TAK acceptance period in seconds (defaults to 30 days / 2,592,000s).
+    pub tak_acceptance_secs: u64,
+    /// Internal cache namespace after a verified URI/key migration.
+    #[serde(skip)]
+    pub(crate) tak_migrated_anchors: BTreeSet<String>,
     pub ta_constraints_enabled: bool,
     pub max_ca_depth: usize,
     pub http_timeout_secs: u64,
@@ -61,7 +68,7 @@ pub struct Config {
     pub shutdown_grace_secs: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct StrictConfigFields {
     name: bool,
@@ -69,16 +76,6 @@ struct StrictConfigFields {
     cms_der: bool,
     #[serde(rename = "signed-attrs", alias = "signed_attrs")]
     signed_attrs: bool,
-}
-
-impl Default for StrictConfigFields {
-    fn default() -> Self {
-        Self {
-            name: false,
-            cms_der: false,
-            signed_attrs: false,
-        }
-    }
 }
 
 mod strict_config_serde {
@@ -117,6 +114,9 @@ impl Default for Config {
             mode: String::new(),
             anchors: Vec::new(),
             ta_refresh_policy: "allow-valid-cache".into(),
+            tak_state_dir: None,
+            tak_acceptance_secs: super::tak::DEFAULT_ACCEPTANCE_SECONDS,
+            tak_migrated_anchors: BTreeSet::new(),
             ta_constraints_enabled: true,
             max_ca_depth: 64,
             http_timeout_secs: 10,
@@ -307,6 +307,7 @@ impl Config {
             &mut config.publish_dir,
             &mut config.state_root,
             &mut config.rsync_mirror_root,
+            &mut config.tak_state_dir,
         ]
         .into_iter()
         .flatten()
@@ -327,6 +328,26 @@ impl Config {
             }
         } else if config.state_root.is_none() {
             return Err("state-root is required".into());
+        }
+        if let Some(tak) = &config.tak_state_dir {
+            let daemon_state = config.state_root.as_ref().map(|p| p.join("state"));
+            let daemon_runs = config.state_root.as_ref().map(|p| p.join("runs"));
+            for protected in [
+                config.out.as_ref(),
+                config.rrdp_state_dir.as_ref(),
+                config.publish_dir.as_ref(),
+                daemon_state.as_ref(),
+                daemon_runs.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if tak.starts_with(protected) || protected.starts_with(tak) {
+                    return Err(
+                        "tak-state-dir must not overlap output, publication or RRDP state".into(),
+                    );
+                }
+            }
         }
         for p in config.http_root_cert.iter_mut() {
             *p = absolute(base, p)?;
@@ -415,6 +436,9 @@ impl Config {
         if self.rsync_timeout_secs == 0 {
             return Err("rsync-timeout-secs must be positive".into());
         }
+        if self.tak_acceptance_secs == 0 || self.tak_acceptance_secs > i64::MAX as u64 {
+            return Err("tak-acceptance-secs must be positive".into());
+        }
         self.validate_rsync_command()?;
         crate::logging::parse_level(&self.log_level)?;
         if !["text", "json"].contains(&self.log_format.as_str()) {
@@ -467,6 +491,7 @@ impl Config {
             &self.out,
             &self.state_root,
             &self.rrdp_state_dir,
+            &self.tak_state_dir,
             &self.publish_dir,
             &self.rsync_mirror_root,
         ]
@@ -520,7 +545,19 @@ impl Config {
                     .map(|path| format!("{}={}", anchor.id, path.display()))
             })
             .collect();
-        crate::ta_constraints::TaConstraintsByTal::load_for_tals(inputs, &overrides)
+        // TAK projects active keys into private TALs. Adjacent constraints belong
+        // to the operator's original TAL, independently of that runtime location.
+        let discovery_inputs: Vec<_> = inputs
+            .iter()
+            .map(|input| {
+                let mut input = input.clone();
+                if let Some(anchor) = self.anchors.iter().find(|a| a.id == input.tal_id) {
+                    input.source = crate::scheduler::types::TalSource::FilePath(anchor.tal.clone());
+                }
+                input
+            })
+            .collect();
+        crate::ta_constraints::TaConstraintsByTal::load_for_tals(&discovery_inputs, &overrides)
     }
 
     pub(crate) fn child_config(
@@ -687,19 +724,17 @@ tal = {:?}
             printed["effective"]["validation-time"],
             "2026-09-22T00:00:00Z"
         );
-        assert_eq!(
+        assert!(
             printed["sources"]["strict.cms-der"]
                 .as_str()
                 .unwrap()
-                .starts_with("file:"),
-            true
+                .starts_with("file:")
         );
-        assert_eq!(
+        assert!(
             printed["sources"]["validation-time"]
                 .as_str()
                 .unwrap()
-                .starts_with("file:"),
-            true
+                .starts_with("file:")
         );
         assert!(
             printed["normalizations"]
@@ -807,5 +842,72 @@ tal = {:?}
         .unwrap();
         assert!(!child.ta_constraints_enabled);
         assert!(child.load_constraints(&inputs).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tak_acceptance_secs_defaults_validates_and_propagates_to_daemon_child() {
+        let fixture = crate::test_support::synthetic_repository();
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Config::default().tak_acceptance_secs,
+            super::super::tak::DEFAULT_ACCEPTANCE_SECONDS
+        );
+
+        let zero_path = directory.path().join("zero.toml");
+        std::fs::write(
+            &zero_path,
+            format!(
+                r#"
+config-version = 1
+mode = "validate"
+out = "out"
+tak-acceptance-secs = 0
+
+[[anchors]]
+id = "custom"
+tal = {:?}
+"#,
+                fixture.tal().to_string_lossy(),
+            ),
+        )
+        .unwrap();
+        assert!(
+            Config::load(&zero_path, "validate")
+                .unwrap_err()
+                .contains("tak-acceptance-secs")
+        );
+
+        let custom_path = directory.path().join("daemon.toml");
+        std::fs::write(
+            &custom_path,
+            format!(
+                r#"
+config-version = 1
+mode = "daemon"
+state-root = "daemon-state"
+tak-acceptance-secs = 120
+
+[[anchors]]
+id = "custom"
+tal = {:?}
+"#,
+                fixture.tal().to_string_lossy(),
+            ),
+        )
+        .unwrap();
+        let (config, printed) = Config::load(&custom_path, "daemon").unwrap();
+        assert_eq!(config.tak_acceptance_secs, 120);
+        assert_eq!(printed["effective"]["tak-acceptance-secs"], 120);
+        let child: Config = toml::from_str(
+            &config
+                .child_config(
+                    &directory.path().join("run_1"),
+                    &directory.path().join("state"),
+                    "auto",
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(child.tak_acceptance_secs, 120);
     }
 }
