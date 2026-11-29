@@ -13,6 +13,8 @@ pub(crate) fn run_config(args: RunConfig) -> Result<(), String> {
         policy.sync_preference = crate::validation::policy::SyncPreference::RsyncOnly;
     }
     policy.ta_constraints = args.ta_constraints.clone();
+    policy.tak_observations_dir = args.tak_observations_dir.clone();
+    policy.tak_defer_successors = args.tak_defer_successors;
     for warning in policy.ta_constraints.configuration_warnings() {
         crate::logging::emit(
             crate::logging::Level::Warn,
@@ -52,6 +54,7 @@ pub(crate) fn run_config(args: RunConfig) -> Result<(), String> {
         max_instances: args.max_instances,
         compact_audit: args.skip_report_build && args.report_json_path.is_none(),
         build_ccr_accumulator: args.ccr_out_path.is_some(),
+        ..Default::default()
     };
 
     use time::format_description::well_known::Rfc3339;
@@ -421,6 +424,7 @@ struct ValidationSummary {
     rrdp_delta_updates: usize,
     vrps: usize,
     publication_points: usize,
+    failed_fetch_cached: usize,
     validation_ms: u64,
 }
 
@@ -466,6 +470,11 @@ fn write_summary(
         rrdp_noop_repositories: 0,
         rrdp_delta_updates: 0,
         vrps: shared.vrps.len(),
+        failed_fetch_cached: shared
+            .publication_points
+            .iter()
+            .filter(|p| p.source == "failed_fetch_cached")
+            .count(),
         publication_points: shared.publication_points.len(),
         validation_ms,
     };

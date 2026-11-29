@@ -7,12 +7,25 @@ Tests additionally need Python 3, Python `cryptography`, OpenSSL's CLI, and
 ```bash
 python3 tools/check_format.py
 python3 -m unittest discover -s tools -p 'test_*.py'
-cargo check --locked --no-default-features
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
+python3 tools/dependency_notices.py --check
 bash tests/synthetic_docker_e2e.sh
+python3 tests/support/test_tak_real_rollover_validity.py
+python3 tests/support/test_tak_real_rollover_e2e.py target/release/panda-rpki --acceptance-secs 120
 ```
+
+The public repository runs two GitHub Actions jobs on `ubuntu-24.04`.
+The `rust` job runs the format checker, Python tool unit tests,
+`cargo test --locked`, Clippy, a release build, and the license notice
+check. The `docker` job builds the image, runs `--help`, and runs the
+synthetic end-to-end test.
+
+Run the real-clock TAK rollover tests and the networked RustSec audit as
+additional local and pre-release checks. See
+[Dependency maintenance](dependencies.md#security-audit) for the audit command
+and evidence to retain.
 
 Synthetic tests generate fresh keys, TALs, certificates and an HTTPS RRDP
 repository. They cover snapshot, actual delta, persistence, daemon restart and

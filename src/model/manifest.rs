@@ -697,22 +697,38 @@ fn der_integer_to_bigunsigned(bytes: &[u8]) -> Result<BigUnsigned, ManifestProfi
     if bytes.is_empty() {
         return Err(ManifestProfileError::InvalidManifestNumber);
     }
-    // Two's complement: for non-negative values, a leading 0x00 may be present.
-    if bytes[0] & 0x80 != 0 {
-        return Err(ManifestProfileError::InvalidManifestNumber);
-    }
-    let mut start = 0usize;
-    while start + 1 < bytes.len() && bytes[start] == 0 {
-        start += 1;
-    }
-    let mut minimal = bytes[start..].to_vec();
-    if minimal.is_empty() {
-        minimal.push(0);
-    }
-    if minimal.len() > 20 {
+    // DER INTEGER content is limited to 20 octets, including a sign octet.
+    // This bounds positive numbers to 2^159-1 (RFC 9981 §1).
+    if bytes.len() > 20 {
         return Err(ManifestProfileError::ManifestNumberTooLong);
     }
+    if bytes[0] & 0x80 != 0 || (bytes.len() > 1 && bytes[0] == 0 && bytes[1] & 0x80 == 0) {
+        return Err(ManifestProfileError::InvalidManifestNumber);
+    }
+    let minimal = if bytes.len() > 1 && bytes[0] == 0 {
+        bytes[1..].to_vec()
+    } else {
+        bytes.to_vec()
+    };
     Ok(BigUnsigned { bytes_be: minimal })
+}
+
+#[test]
+fn manifest_number_rejects_values_beyond_159_bits_and_non_der_padding() {
+    let mut overflow = vec![0; 21];
+    overflow[1] = 0x80;
+    assert!(der_integer_to_bigunsigned(&overflow).is_err());
+    assert!(der_integer_to_bigunsigned(&[0, 1]).is_err());
+    assert!(der_integer_to_bigunsigned(&[0, 0]).is_err());
+    assert!(der_integer_to_bigunsigned(&[0x80]).is_err());
+    let mut max = vec![0xff; 20];
+    max[0] = 0x7f;
+    assert_eq!(der_integer_to_bigunsigned(&max).unwrap().bytes_be, max);
+    assert_eq!(
+        der_integer_to_bigunsigned(&[0, 0x80]).unwrap().bytes_be,
+        vec![0x80]
+    );
+    assert_eq!(der_integer_to_bigunsigned(&[0]).unwrap().bytes_be, vec![0]);
 }
 
 fn parse_generalized_time_bytes(bytes: &[u8]) -> Result<UtcTime, String> {

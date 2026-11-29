@@ -1,6 +1,6 @@
 # Docker and Compose
 
-For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md)。
+For every field, default, constraint and complete example, see the [TOML configuration reference](configuration.md).
 
 The image contains the validator, `rsync`, CA certificates and `/usr/bin/time`.
 The root filesystem is read-only; input and configuration are read-only; output and
@@ -10,7 +10,7 @@ state mounts are writable. The application receives a subcommand and one configu
 Build the image:
 
 ```bash
-docker build -f docker/Dockerfile -t panda-rpki:v0.1.0 .
+docker build -f docker/Dockerfile -t panda-rpki:local .
 ```
 
 ## Single validate run
@@ -134,7 +134,10 @@ already pass the config. Check/print never download TA files or open RocksDB.
 Successful validate publication, when `publish-dir` is configured, is an
 immutable `publish/runs/<id>` plus `publish/latest`; daemon publication uses its
 existing `state-root/runs/run_<seq>` directory. Cache files are written beside
-the protocol state as `<state>.ta-cache/`.
+the protocol state as `<state>.ta-cache/`. Keep the sibling
+`<state>.trust-anchors/` or the explicitly configured `tak-state-dir` for
+durable [TAK state](trust-anchor-keys.md), including when rebuilding the
+protocol cache.
 
 If a host path is not writable by the selected UID/GID, pre-create it and fix
 ownership. Preserve existing state and run history when changing images. Verify
@@ -144,8 +147,10 @@ the `latest` link after a deployment.
 ## Complete configuration examples
 
 Copy a template before editing it; set `CONFIG_FILE` to the copy's absolute path.
-These templates use automatic **TA certificate** refresh, text/info logs and
-`require-complete = true`. They never download or update TAL files.
+The templates use text/info logs and `require-complete = true`.
+`validate-localhost.toml` specifies a fixed test TA certificate. The other
+templates use automatic TA certificate refresh. Supply and maintain the TAL
+files for each deployment.
 
 | Compose file | Complete TOML |
 | --- | --- |
@@ -174,13 +179,14 @@ docker compose -p panda-all5 -f docker/compose.all5-daemon.yaml up -d --build
 ```
 
 For single validation, `/state` is the writable mount parent. Set
-`rrdp-state-dir = "/state/repository"` so both `/state/repository` and its
-sibling `/state/repository.ta-cache` are persistent and writable. Existing
-fixed-mode deployments with `rrdp-state-dir = "/state"` must plan a stopped
-state-layout migration or mount `/state.ta-cache` separately before enabling
-automatic mode. Do not silently point an existing database at an empty path.
-Daemon needs no such migration: `/data/state` and `/data/state.ta-cache` already
-share the writable `/data` mount.
+`rrdp-state-dir = "/state/repository"` so the protocol state,
+`/state/repository.ta-cache` and `/state/repository.trust-anchors` are persistent
+and writable. Existing fixed-mode deployments with `rrdp-state-dir = "/state"`
+must plan a stopped state-layout migration or mount `/state.ta-cache` and
+`/state.trust-anchors` separately before enabling automatic operation with
+persistent caches. Daemon's `/data/state`, `/data/state.ta-cache` and
+`/data/state.trust-anchors` share the writable `/data` mount. If you set
+`tak-state-dir` explicitly, mount that directory persistently instead.
 
 ## Graceful stop, edit and reload
 

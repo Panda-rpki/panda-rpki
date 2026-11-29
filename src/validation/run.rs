@@ -32,6 +32,7 @@ pub enum RunError {
 /// 3) signed object processing (ROA/ASPA) and public report/CCR output
 pub fn run_publication_point_once(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     policy: &Policy,
     rrdp_notification_uri: Option<&str>,
     rsync_base_uri: &str,
@@ -46,6 +47,7 @@ pub fn run_publication_point_once(
     validation_time: time::OffsetDateTime,
 ) -> Result<RunOutput, RunError> {
     let handle = CaInstanceHandle {
+        anchor_namespace: *anchor_namespace,
         depth: 0,
         tal_id: "single-publication-point".to_string(),
         parent_manifest_rsync_uri: None,
@@ -55,6 +57,12 @@ pub fn run_publication_point_once(
         effective_as_resources: issuer_effective_as.cloned(),
         rsync_base_uri: rsync_base_uri.to_string(),
         manifest_rsync_uri: manifest_rsync_uri.to_string(),
+        manifest_sia_uris: crate::validation::ca_instance::ca_instance_uris_from_ca_certificate(
+            &crate::model::rc::ResourceCertificate::decode_der(issuer_ca_der)
+                .map_err(|e| RunError::Runner(e.to_string()))?,
+        )
+        .map_err(|e| RunError::Runner(e.to_string()))?
+        .manifest_sia_uris,
         publication_point_rsync_uri: publication_point_rsync_uri.to_string(),
         rrdp_notification_uri: rrdp_notification_uri.map(str::to_string),
     };

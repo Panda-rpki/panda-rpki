@@ -18,8 +18,8 @@ pub enum ResourceCertificateRole {
 /// A parsed RPKI Resource Certificate (RFC 6487) data model.
 ///
 /// This module intentionally focuses on the semantics needed by Signed Object validation and
-/// object-specific EE certificate checks (MFT/ROA/ASPA), as described in
-/// `rpki/specs/03_resource_certificate_rc.md`.
+/// object-specific EE certificate checks (MFT/ROA/ASPA), following
+/// RFC 6487 and the corresponding object profile specifications.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceCertificate {
     pub raw_der: Vec<u8>,

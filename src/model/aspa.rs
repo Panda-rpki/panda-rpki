@@ -247,7 +247,7 @@ impl AspaEContent {
     /// Validate ASPA payload against the embedded EE resource certificate.
     ///
     /// This implements the EE/payload semantic checks described in
-    /// `draft-ietf-sidrops-aspa-profile-21` §4 (as summarized in `rpki/specs/08_aspa.md`).
+    /// `draft-ietf-sidrops-aspa-profile-21` §4.
     pub fn validate_against_ee_cert(
         &self,
         ee: &ResourceCertificate,

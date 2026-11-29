@@ -125,6 +125,7 @@ fn try_build_fresh_publication_point_rejects_manifest_outside_publication_point(
     let (_, _, manifest_rsync_uri, _, validation_time) = load_manifest_fixture();
     let err = try_build_fresh_publication_point(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         "rsync://example.test/other/",
         &issuer_ca_fixture_der(),
@@ -149,6 +150,7 @@ fn try_build_fresh_publication_point_reports_missing_manifest_when_raw_store_is_
         load_manifest_fixture();
     let err = try_build_fresh_publication_point(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         &issuer_ca_fixture_der(),
@@ -192,6 +194,7 @@ fn try_build_fresh_publication_point_reports_missing_locked_file() {
 
     let err = try_build_fresh_publication_point(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         &issuer_ca_fixture_der(),
@@ -254,6 +257,7 @@ fn try_build_fresh_publication_point_detects_hash_mismatch_via_repository_view_h
 
     let err = try_build_fresh_publication_point(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         &issuer_ca_fixture_der(),
@@ -322,6 +326,7 @@ fn try_build_fresh_publication_point_uses_current_repo_index_without_repository_
 
     let (fresh, _timing) = try_build_fresh_publication_point_with_timing(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         Some(&current_index),
@@ -356,6 +361,7 @@ fn try_build_fresh_publication_point_records_anti_rollback_meta_miss() {
 
     let (_fresh, timing) = try_build_fresh_publication_point_with_timing(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         None,
@@ -388,7 +394,9 @@ fn try_build_fresh_publication_point_uses_anti_rollback_meta_hit_for_same_manife
         validation_time,
     );
     store
-        .put_manifest_anti_rollback_meta(&previous_meta)
+        .update_ca_manifest_history::<StorageError>(&test_ca_identity(), |_| {
+            Ok(previous_meta.clone())
+        })
         .expect("persist freshness");
     put_complete_publication_point_current_objects(
         &store,
@@ -400,6 +408,7 @@ fn try_build_fresh_publication_point_uses_anti_rollback_meta_hit_for_same_manife
 
     let (_fresh, timing) = try_build_fresh_publication_point_with_timing(
         &store,
+        &[0; 32],
         &manifest_rsync_uri,
         &publication_point_rsync_uri,
         None,
@@ -527,8 +536,10 @@ fn sample_manifest_meta(
     _base: &str,
     bytes: &[u8],
     now: time::OffsetDateTime,
-) -> crate::repository::storage::ManifestAntiRollbackMeta {
-    crate::repository::storage::ManifestAntiRollbackMeta {
+) -> CaManifestHistory {
+    CaManifestHistory {
+        reference_filename: manifest_filename(uri).into(),
+        generation: 1,
         manifest_rsync_uri: uri.into(),
         manifest_number_be: manifest.manifest.manifest_number.bytes_be.clone(),
         manifest_this_update: PackTime::from_utc_offset_datetime(manifest.manifest.this_update),
@@ -557,7 +568,11 @@ fn history_survives_restart_and_rejects_rollback_without_advancing() {
         }
         {
             let store = RocksStore::open(dir.path()).unwrap();
-            store.put_manifest_anti_rollback_meta(&meta).unwrap();
+            store
+                .update_ca_manifest_history::<StorageError>(&test_ca_identity(), |_| {
+                    Ok(meta.clone())
+                })
+                .unwrap();
             put_complete_publication_point_current_objects(
                 &store,
                 &manifest,
@@ -568,11 +583,12 @@ fn history_survives_restart_and_rejects_rollback_without_advancing() {
         }
         let store = RocksStore::open(dir.path()).unwrap();
         assert_eq!(
-            store.get_manifest_anti_rollback_meta(&uri).unwrap(),
+            store.get_ca_manifest_history(&test_ca_identity()).unwrap(),
             Some(meta.clone())
         );
         let result = try_build_fresh_publication_point_with_timing(
             &store,
+            &[0; 32],
             &uri,
             &base,
             None,
@@ -599,8 +615,15 @@ fn history_survives_restart_and_rejects_rollback_without_advancing() {
             _ => unreachable!(),
         }
         assert_eq!(
-            store.get_manifest_anti_rollback_meta(&uri).unwrap(),
+            store.get_ca_manifest_history(&test_ca_identity()).unwrap(),
             Some(meta)
         );
     }
 }
+
+fn test_ca_identity() -> CaIdentity {
+    let cert = crate::model::rc::ResourceCertificate::decode_der(&issuer_ca_fixture_der()).unwrap();
+    CaIdentity::from_spki([0; 32], &cert.tbs.subject_public_key_info)
+}
+
+include!("history_tests.rs");

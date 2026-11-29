@@ -1,6 +1,7 @@
 pub mod ca_instance;
 pub mod ca_path;
 pub mod cert_path;
+pub(crate) mod failed_fetch;
 pub mod from_tal;
 pub mod manifest;
 pub mod objects;
@@ -8,7 +9,9 @@ pub mod policy;
 pub mod publication_point;
 pub mod run;
 pub mod run_tree_from_tal;
+pub mod tak;
 pub mod tree;
+pub(crate) mod tree_guard;
 pub mod tree_parallel;
 pub mod tree_runner;
 pub mod x509_name;

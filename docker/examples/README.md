@@ -13,17 +13,21 @@ startup, graceful stop and config reload.
 | daemon.toml | Continuous | /input/anchor.tal |
 | daemon-all5.toml | Continuous | Five named RIR TALs and constraints |
 
-All examples use text/info diagnostics, require-complete=true, and automatic
-TA certificate refresh (ta omitted). TAL files are never automatically updated.
-Uncomment an anchor's ta field to use a fixed certificate. Policy
+All examples use text/info diagnostics and `require-complete = true`.
+`validate-localhost.toml` uses a fixed test TA certificate. The other templates
+omit `ta` and refresh the TA certificate automatically. Operators maintain
+their TAL files. Set an anchor's `ta` field to select a fixed certificate. Policy
 allow-valid-cache permits only a validated cached certificate and marks fallback
 partial. First automatic use needs reachable TAL URIs; fixed files are not an
 automatic-cache seed. These examples contain no TALs or certificates.
 
 Container paths differ from native configuration paths. Validate uses
-/state/repository and /state/repository.ta-cache under the writable /state mount;
-daemon uses /data/state and /data/state.ta-cache. Existing /state databases need
-an explicit migration or separate cache mount before switching to these paths.
+`/state/repository`, `/state/repository.ta-cache` and
+`/state/repository.trust-anchors` under the writable `/state` mount. Daemon uses
+`/data/state`, `/data/state.ta-cache` and `/data/state.trust-anchors`. Existing
+`/state` databases need an explicit migration or separate sibling mounts.
+Persist the configured directory if you set `tak-state-dir` explicitly, and
+retain it when rebuilding the protocol cache. See [TAK operations](../../docs/trust-anchor-keys.md).
 
 The all5 examples explicitly enable TA constraints. Copy `tals/*.tal` and
 `tals/*.constraints` from the repository into INPUT_DIR. Customize those copies

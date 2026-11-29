@@ -58,18 +58,18 @@ fn extra_rfc_refs_for_crl_selection(error: &ObjectValidateError) -> &'static [Rf
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Vrp {
     pub asn: u32,
     pub prefix: IpPrefix,
     pub max_length: u16,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AspaAttestation {
     pub customer_as_id: u32,
     pub provider_as_ids: Vec<u32>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RouterKeyPayload {
     pub as_id: u32,
     pub ski: Vec<u8>,
@@ -89,7 +89,7 @@ pub struct ObjectsOutput {
     pub stats: ObjectsStats,
     pub audit: Vec<ObjectAuditEntry>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectsStats {
     pub roa_total: usize,
     pub roa_ok: usize,

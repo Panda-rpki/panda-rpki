@@ -4,6 +4,11 @@ use crate::output::report::Warning;
 use crate::validation::manifest::PublicationPointSource;
 use crate::validation::objects::{AspaAttestation, ObjectsOutput, RouterKeyPayload, Vrp};
 use crate::validation::publication_point::PublicationPointSnapshot;
+use crate::validation::tree_guard::{
+    AdmitDecision, DEFAULT_MAX_CHILDREN_PER_PARENT_MANIFEST,
+    DEFAULT_MAX_RESOURCE_VARIANTS_PER_CERT, TraversalGuard,
+};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
@@ -19,6 +24,10 @@ pub struct TreeRunConfig {
     pub compact_audit: bool,
     /// Build online CCR manifest projections during phase2 validation.
     pub build_ccr_accumulator: bool,
+    /// Max effective resource variants for one CA certificate context.
+    pub max_resource_variants_per_cert: usize,
+    /// Max children from one parent pointing to the same manifest URI.
+    pub max_children_per_parent_manifest: usize,
 }
 
 impl Default for TreeRunConfig {
@@ -28,6 +37,8 @@ impl Default for TreeRunConfig {
             max_instances: None,
             compact_audit: false,
             build_ccr_accumulator: true,
+            max_resource_variants_per_cert: DEFAULT_MAX_RESOURCE_VARIANTS_PER_CERT,
+            max_children_per_parent_manifest: DEFAULT_MAX_CHILDREN_PER_PARENT_MANIFEST,
         }
     }
 }
@@ -41,11 +52,15 @@ pub(crate) fn next_allowed_ca_depth(config: &TreeRunConfig, parent_depth: usize)
     ca_depth_is_allowed(config, child_depth).then_some(child_depth)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CaCertificateRef {
     InlineDer(Vec<u8>),
+    /// A previously validated child reached through a failed-fetch cache edge.
+    /// Its entire branch must use cached results without repository requests.
+    CachedDer(Vec<u8>),
     RepoBytes {
         sha256_hex: String,
+        #[serde(skip)]
         cached_der: Arc<OnceLock<Arc<[u8]>>>,
     },
 }
@@ -53,7 +68,8 @@ pub enum CaCertificateRef {
 impl PartialEq for CaCertificateRef {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::InlineDer(left), Self::InlineDer(right)) => left == right,
+            (Self::InlineDer(left), Self::InlineDer(right))
+            | (Self::CachedDer(left), Self::CachedDer(right)) => left == right,
             (
                 Self::RepoBytes {
                     sha256_hex: left, ..
@@ -83,7 +99,7 @@ impl CaCertificateRef {
 
     pub fn sha256_hex(&self) -> Option<&str> {
         match self {
-            Self::InlineDer(_) => None,
+            Self::InlineDer(_) | Self::CachedDer(_) => None,
             Self::RepoBytes { sha256_hex, .. } => Some(sha256_hex.as_str()),
         }
     }
@@ -93,7 +109,7 @@ impl CaCertificateRef {
         store: &crate::repository::storage::RocksStore,
     ) -> Result<Cow<'a, [u8]>, String> {
         match self {
-            Self::InlineDer(bytes) => Ok(Cow::Borrowed(bytes.as_slice())),
+            Self::InlineDer(bytes) | Self::CachedDer(bytes) => Ok(Cow::Borrowed(bytes.as_slice())),
             Self::RepoBytes {
                 sha256_hex,
                 cached_der,
@@ -116,8 +132,9 @@ impl CaCertificateRef {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaInstanceHandle {
+    pub anchor_namespace: [u8; 32],
     pub depth: usize,
     pub tal_id: String,
     pub parent_manifest_rsync_uri: Option<String>,
@@ -135,11 +152,16 @@ pub struct CaInstanceHandle {
     pub effective_as_resources: Option<AsResourceSet>,
     pub rsync_base_uri: String,
     pub manifest_rsync_uri: String,
+    pub manifest_sia_uris: Vec<String>,
     pub publication_point_rsync_uri: String,
     pub rrdp_notification_uri: Option<String>,
 }
 
 impl CaInstanceHandle {
+    pub fn is_cache_only(&self) -> bool {
+        matches!(self.ca_certificate, CaCertificateRef::CachedDer(_))
+    }
+
     pub fn with_depth(mut self, depth: usize) -> Self {
         self.depth = depth;
         self
@@ -158,7 +180,7 @@ impl CaInstanceHandle {
 
     pub fn ca_certificate_sha256_32(&self) -> Option<[u8; 32]> {
         match &self.ca_certificate {
-            CaCertificateRef::InlineDer(bytes) => {
+            CaCertificateRef::InlineDer(bytes) | CaCertificateRef::CachedDer(bytes) => {
                 use sha2::Digest as _;
                 let digest = sha2::Sha256::digest(bytes);
                 Some(digest.into())
@@ -182,17 +204,18 @@ pub struct PublicationPointRunResult {
     /// Candidate child CA instances to enqueue after this publication point completes.
     ///
     /// - For `Fresh`, these are discovered from the current validated publication point.
-    /// - For failed synchronization, the result contains no child instances;
-    ///   callers may retry the repository on a later run.
+    /// - For `FailedFetchCached`, these are cache-only edges: no descendant
+    ///   acquisition or fresh validation is permitted during this run.
+    /// - Without usable cached results, this list is empty.
     pub discovered_children: Vec<DiscoveredChildCaInstance>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredChildEntryProjection {
     pub child_ski: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredChildCaInstance {
     pub handle: CaInstanceHandle,
     pub discovered_from: DiscoveredFrom,
@@ -259,7 +282,9 @@ pub fn run_tree_serial_audit_multi_root(
 
     let mut next_id: u64 = 0;
     let mut queue: std::collections::VecDeque<QueuedCaInstance> = std::collections::VecDeque::new();
+    let mut traversal_guard = TraversalGuard::new(config);
     for root in roots {
+        traversal_guard.register_node(next_id, None, &root);
         queue.push_back(QueuedCaInstance {
             id: next_id,
             handle: root,
@@ -269,8 +294,8 @@ pub fn run_tree_serial_audit_multi_root(
         next_id += 1;
     }
 
-    let mut visited_manifest_uris: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut traversal_warnings = Vec::new();
+    let mut instances_started = 0usize;
     let mut instances_processed = 0usize;
     let mut instances_failed = 0usize;
     let mut warnings: Vec<Warning> = Vec::new();
@@ -279,21 +304,27 @@ pub fn run_tree_serial_audit_multi_root(
     let mut router_keys: Vec<RouterKeyPayload> = Vec::new();
     let mut publication_points: Vec<PublicationPointAudit> = Vec::new();
 
-    while let Some(node) = queue.pop_front() {
-        let ca = &node.handle;
-        if !visited_manifest_uris.insert(ca.manifest_rsync_uri.clone()) {
-            continue;
-        }
-
-        if let Some(max_instances) = config.max_instances
-            && instances_processed >= max_instances
-        {
+    while config
+        .max_instances
+        .is_none_or(|max| instances_started < max)
+    {
+        let Some(node) = queue.pop_front() else {
             break;
-        }
-
+        };
+        let ca = &node.handle;
         if !ca_depth_is_allowed(config, ca.depth) {
             continue;
         }
+        let decision = traversal_guard.admit_start(node.id, ca);
+        if decision != AdmitDecision::Admit {
+            traversal_warnings.extend(
+                decision
+                    .warning(&ca.manifest_rsync_uri)
+                    .map(|w| (node.id, w)),
+            );
+            continue;
+        }
+        instances_started += 1;
 
         let res = match runner.run_publication_point(ca) {
             Ok(v) => v,
@@ -333,21 +364,16 @@ pub fn run_tree_serial_audit_multi_root(
         let Some(child_depth) = next_allowed_ca_depth(config, ca.depth) else {
             continue;
         };
-        let mut children = res.discovered_children;
-        children.sort_by(|a, b| {
-            a.handle
-                .manifest_rsync_uri
-                .cmp(&b.handle.manifest_rsync_uri)
-                .then_with(|| {
-                    a.discovered_from
-                        .child_ca_certificate_rsync_uri
-                        .cmp(&b.discovered_from.child_ca_certificate_rsync_uri)
-                })
-        });
+        let (children, fanout_warnings) = traversal_guard
+            .filter_parent_children_fanout(&ca.manifest_rsync_uri, res.discovered_children);
+        traversal_warnings.extend(fanout_warnings.into_iter().map(|w| (node.id, w)));
         for child in children {
+            let mut handle = child.handle.with_depth(child_depth);
+            handle.parent_manifest_rsync_uri = Some(ca.manifest_rsync_uri.clone());
+            traversal_guard.register_node(next_id, Some(node.id), &handle);
             queue.push_back(QueuedCaInstance {
                 id: next_id,
-                handle: child.handle.with_depth(child_depth),
+                handle,
                 parent_id: Some(node.id),
                 discovered_from: Some(child.discovered_from),
             });
@@ -355,6 +381,8 @@ pub fn run_tree_serial_audit_multi_root(
         }
     }
 
+    traversal_warnings.sort_by_key(|(id, _)| *id);
+    warnings.extend(traversal_warnings.into_iter().map(|(_, warning)| warning));
     Ok(TreeRunAuditOutput {
         tree: TreeRunOutput {
             instances_processed,

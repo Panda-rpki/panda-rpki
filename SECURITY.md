@@ -2,18 +2,18 @@
 
 ## Reporting vulnerabilities
 
-Do not report suspected vulnerabilities, exploit inputs, or sensitive logs in
-public issues or pull requests. The planned reporting channel is GitHub Private
-Vulnerability Reporting on the official public repository.
+Keep suspected vulnerabilities, reproduction inputs, and sensitive logs
+confidential. Public issues and pull requests are for non-sensitive reports.
 
-That repository and reporting channel are not available yet. Public release is
-blocked until maintainers configure and test the private reporting channel and
-replace this paragraph with its actual link. No response-time commitment is
-currently offered. Do not assume that a public issue is a private channel.
+If you already have a verified private contact for a maintainer, use that
+channel. Until a private reporting channel is established, keep technical
+details confidential. Maintainers handle reports on a best-effort basis.
+This policy will link to GitHub Private Vulnerability Reporting once
+the form has been enabled and verified on the public repository.
 
 ## Supported versions
 
-Version 0.1.0 is an unreleased candidate. There is no supported production
-release yet. Dependency scans and regression tests are release checks, not a
-guarantee that the validator is free of vulnerabilities. Validate suitability
-for your deployment before using its results for routing decisions.
+Security fixes are provided on a best-effort basis for the latest public
+release. Dependency scans and regression tests are part of the release
+process. Assess the validator's suitability independently for your
+deployment before using its results for routing decisions.

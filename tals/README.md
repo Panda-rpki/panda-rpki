@@ -29,6 +29,8 @@ set top-level `ta-constraints-enabled = false` before `[[anchors]]`.
 See [configuration](../docs/configuration.md) and [Docker instructions](../docs/docker.md)
 for validation and stop/check/recreate steps. Files are re-read for each
 validation run; a running validation uses its loaded policy snapshot.
+See [RFC 9691 TAK support](../docs/trust-anchor-keys.md) for persistent
+trust-anchor key and URI changes.
 
 ## Updating the vendored snapshot
 
@@ -37,6 +39,8 @@ validation run; a running validation uses its loaded policy snapshot.
 2. Preserve bytes, filenames and notices; review TAL keys/URIs and every policy
    change, including per-file notices. Update this provenance and `SHA256SUMS`.
 3. Run `cargo test --locked` and configuration checks for both all5 templates,
-   then validate output differences before deploying.
+   then validate output differences before deploying. Run
+   `python3 tools/dependency_notices.py` to refresh third-party attribution
+   and `python3 tools/dependency_notices.py --check` to verify consistency.
 4. Update operator-managed copies explicitly. Image upgrades must not overwrite
    a user's edited constraints; keep backups to roll back policy changes.

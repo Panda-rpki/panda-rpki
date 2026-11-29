@@ -6,8 +6,9 @@ This checklist does not publish packages or images automatically. Keep
 ## Before the first public release
 
 - Confirm rights to publish all project code and preserve upstream attribution.
-- Establish the official public repository and enable and test GitHub Private
-  Vulnerability Reporting. Update [SECURITY.md](../SECURITY.md) with the real link.
+- Review the current [security policy](../SECURITY.md). After GitHub Private
+  Vulnerability Reporting is enabled and verified on the public repository,
+  update the policy with the private reporting link.
 - Require CI checks on the protected main branch. Verify an actual successful
   run on the hosting platform; local tests do not prove hosted CI is enabled.
 - Run the [development checks](development.md), dependency audit, license checks,
@@ -17,7 +18,9 @@ This checklist does not publish packages or images automatically. Keep
 - Review every security advisory. Fix affected dependencies with minimal
   compatible changes, or block release. Do not silently suppress advisories.
 - Confirm no credentials, production inputs, repository state or internal
-  verification data are tracked. Check documentation commands and links.
+  verification data are tracked. The reviewed OpenBSD TALs and resource
+  constraints in `tals/` are approved for source distribution at the
+  pinned revision. Check documentation commands and links.
 
 ## Tag and artifacts
 
@@ -38,10 +41,12 @@ performance measurements; retain the revision associated with earlier results.
 
 ## Configuration documentation checks
 
-Verify all four `docker/examples/*.toml` with the release binary's
+Verify all `docker/examples/*.toml` with the release binary's
 `--check-config` and render each matching Compose file with `docker compose config`.
 Confirm mandatory TOML, removed business flags/env overrides, text logging,
 automatic versus fixed TA certificates, and operator-maintained TALs are
-documented consistently. Validate containers need a writable parent for both
-protocol state and the sibling TA cache. Configuration reload instructions must
-recreate a container after replacing a single-file bind-mounted TOML.
+documented consistently. Validate containers need a writable parent for
+protocol state and its sibling TA cache and TAK state directories. Mount an
+explicit `tak-state-dir` separately when configured. Configuration reload
+instructions must recreate a container after replacing a single-file
+bind-mounted TOML.

@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments, clippy::large_enum_variant)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ use crate::validation::tree::{
     TreeRunAuditOutput, TreeRunConfig, TreeRunError, TreeRunOutput, ca_depth_is_allowed,
     next_allowed_ca_depth, run_tree_serial_audit_multi_root,
 };
+use crate::validation::tree_guard::{AdmitDecision, TraversalGuard};
 use crate::validation::tree_runner::{
     FreshPublicationPointFinalizeOutput, FreshPublicationPointStage, Rpkiv1PublicationPointRunner,
 };

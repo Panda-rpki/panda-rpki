@@ -41,6 +41,7 @@ impl RocksStore {
 
         Ok(Self {
             db,
+            manifest_history_commit: std::sync::Mutex::new(()),
             external_raw_store: None,
             external_repo_bytes: None,
         })
@@ -120,7 +121,7 @@ impl RocksStore {
 fn reject_unsupported_column_families(path: &Path) -> StorageResult<()> {
     // An empty directory is a valid first-run state root. A RocksDB directory
     // has CURRENT; inspect its column families before opening so an older
-    // private schema cannot be silently ignored or partially loaded.
+    // unsupported schema cannot be silently ignored or partially loaded.
     if !path.join("CURRENT").exists() {
         return Ok(());
     }

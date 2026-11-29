@@ -13,6 +13,7 @@ pub(crate) struct FreshPublicationPointStage {
 
 #[derive(Debug)]
 pub(crate) struct FreshPublicationPointStageError {
+    pub(crate) warnings: Vec<Warning>,
     pub(crate) error: ManifestFreshError,
     pub(crate) snapshot_prepare_ms: u64,
 }

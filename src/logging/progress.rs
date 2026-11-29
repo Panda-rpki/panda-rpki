@@ -30,6 +30,7 @@ fn registered_event_level(kind: &str) -> Option<crate::logging::Level> {
                 | "rrdp_sync_failed"
                 | "rrdp_cross_origin_rejected"
                 | "repo_terminal_failure"
+                | "failed_fetch_cache_reused"
                 | "rrdp_failed_fallback_rsync"
         ) {
             crate::logging::Level::Warn

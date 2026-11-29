@@ -364,6 +364,10 @@ pub fn root_handle_from_trust_anchor(
 ) -> CaInstanceHandle {
     let ta_rc = trust_anchor.ta_certificate.rc_ca.clone();
     CaInstanceHandle {
+        anchor_namespace: <sha2::Sha256 as sha2::Digest>::digest(
+            &trust_anchor.tal.subject_public_key_info_der,
+        )
+        .into(),
         depth: 0,
         tal_id,
         parent_manifest_rsync_uri: None,
@@ -373,6 +377,7 @@ pub fn root_handle_from_trust_anchor(
         effective_as_resources: ta_rc.tbs.extensions.as_resources.clone(),
         rsync_base_uri: ca_instance.rsync_base_uri.clone(),
         manifest_rsync_uri: ca_instance.manifest_rsync_uri.clone(),
+        manifest_sia_uris: ca_instance.manifest_sia_uris.clone(),
         publication_point_rsync_uri: ca_instance.publication_point_rsync_uri.clone(),
         rrdp_notification_uri: ca_instance.rrdp_notification_uri.clone(),
     }

@@ -58,6 +58,8 @@ pub struct RunConfig {
     pub parallel_phase2_config: ParallelPhase2Config,
     pub tal_inputs: Vec<TalInputSpec>,
     pub ta_constraints: TaConstraintsByTal,
+    pub tak_observations_dir: Option<PathBuf>,
+    pub tak_defer_successors: bool,
 
     pub db_path: PathBuf,
     pub raw_store_db: Option<PathBuf>,

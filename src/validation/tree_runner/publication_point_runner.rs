@@ -21,6 +21,20 @@ impl<'a> PublicationPointRunner for Rpkiv1PublicationPointRunner<'a> {
             }),
         );
 
+        if ca.is_cache_only() {
+            return self.failed_fetch_result(
+                ca,
+                Vec::new(),
+                ManifestFreshError::RepoSyncFailed {
+                    detail: "ancestor failed-fetch: cached subtree only".into(),
+                },
+                Some("cache"),
+                Some("cache_only"),
+                0,
+                None,
+            );
+        }
+
         let attempted_rrdp =
             self.policy.sync_preference == crate::validation::policy::SyncPreference::RrdpThenRsync;
         let repo_started = std::time::Instant::now();
@@ -97,45 +111,15 @@ impl<'a> PublicationPointRunner for Rpkiv1PublicationPointRunner<'a> {
         let stage = match stage {
             Ok(stage) => stage,
             Err(stage_error) => {
-                let mut warnings = Vec::new();
-                warnings.push(
-                    Warning::new(format!(
-                        "publication point processing failed: {}",
-                        stage_error.error
-                    ))
-                    .with_category(stage_error.error.warning_category())
-                    .with_rfc_refs(&[RfcRef("RFC 9286 §6.6")])
-                    .with_context(&ca.manifest_rsync_uri),
-                );
-                let audit = build_publication_point_audit_from_failed_fetch(
+                return self.failed_fetch_result(
                     ca,
+                    stage_error.warnings,
+                    stage_error.error,
                     repo_sync_source.as_deref(),
                     repo_sync_phase.as_deref(),
-                    Some(repo_sync_duration_ms),
+                    repo_sync_duration_ms,
                     repo_sync_error.as_deref(),
-                    &warnings,
-                    &stage_error.error,
                 );
-                crate::logging::progress::emit!(
-                    "repo_terminal_failure",
-                    serde_json::json!({
-                        "manifest_rsync_uri": ca.manifest_rsync_uri,
-                        "repo_sync_source": repo_sync_source,
-                        "repo_sync_phase": repo_sync_phase,
-                        "repo_sync_error": repo_sync_error,
-                        "repo_sync_duration_ms": repo_sync_duration_ms,
-                        "terminal_state": "failed_no_cache",
-                        "error": stage_error.error.to_string(),
-                    }),
-                );
-                return Ok(PublicationPointRunResult {
-                    source: PublicationPointSource::FailedFetchNoCache,
-                    snapshot: None,
-                    warnings,
-                    objects: empty_objects_output(),
-                    audit,
-                    discovered_children: Vec::new(),
-                });
             }
         };
 
@@ -195,9 +179,9 @@ impl<'a> PublicationPointRunner for Rpkiv1PublicationPointRunner<'a> {
             "objects_processing",
             object_ms,
         );
-        objects
-            .router_keys
-            .extend(stage.discovered_router_keys.clone());
+        if !objects.stats.publication_point_dropped {
+            objects.router_keys.extend(stage.discovered_router_keys);
+        }
 
         let finalized = self.finalize_fresh_publication_point_from_reducer(
             ca,
@@ -227,6 +211,140 @@ impl<'a> PublicationPointRunner for Rpkiv1PublicationPointRunner<'a> {
                 "aspa_count": result.objects.aspas.len(),
                 "child_count": result.discovered_children.len(),
             }),
+        );
+        Ok(result)
+    }
+}
+
+impl Rpkiv1PublicationPointRunner<'_> {
+    fn failed_fetch_result(
+        &self,
+        ca: &CaInstanceHandle,
+        mut warnings: Vec<Warning>,
+        error: ManifestFreshError,
+        repo_source: Option<&str>,
+        repo_phase: Option<&str>,
+        duration: u64,
+        repo_error: Option<&str>,
+    ) -> Result<PublicationPointRunResult, String> {
+        if matches!(error, ManifestFreshError::TakSuccessorDeferred) {
+            // This preliminary tree is never published or saved as a validated
+            // fallback pack. CLI processes the successor, then reruns the tree.
+            crate::logging::emit(
+                crate::logging::Level::Info,
+                "tak_successor_deferred",
+                || serde_json::json!({"tal_id":ca.tal_id,"manifest_rsync_uri":ca.manifest_rsync_uri}),
+            );
+            return Ok(PublicationPointRunResult {
+                source: PublicationPointSource::Fresh,
+                snapshot: None,
+                warnings,
+                objects: crate::validation::objects::ObjectsOutput {
+                    vrps: Vec::new(),
+                    aspas: Vec::new(),
+                    router_keys: Vec::new(),
+                    warnings: Vec::new(),
+                    stats: Default::default(),
+                    audit: Vec::new(),
+                },
+                audit: PublicationPointAudit {
+                    rsync_base_uri: ca.rsync_base_uri.clone(),
+                    manifest_rsync_uri: ca.manifest_rsync_uri.clone(),
+                    publication_point_rsync_uri: ca.publication_point_rsync_uri.clone(),
+                    rrdp_notification_uri: ca.rrdp_notification_uri.clone(),
+                    ..Default::default()
+                },
+                discovered_children: Vec::new(),
+            });
+        }
+        warnings.push(
+            Warning::new(format!("publication point processing failed: {error}"))
+                .with_category(error.warning_category())
+                .with_rfc_refs(&[RfcRef("RFC 9286 §6.6")])
+                .with_context(&ca.manifest_rsync_uri),
+        );
+        // Storage failure must not be disguised by reuse of another record.
+        let cached = if matches!(
+            error,
+            ManifestFreshError::Storage(_) | ManifestFreshError::IssuerCaLoadFailed { .. }
+        ) {
+            Err("failed-fetch cache disabled after storage/issuer failure".to_string())
+        } else {
+            crate::validation::failed_fetch::CachedPublicationPoint::load(
+                self.store,
+                ca,
+                self.policy,
+                self.validation_time,
+            )
+        };
+        let result = match cached {
+            Ok(cache) => {
+                crate::logging::progress::emit!(
+                    "failed_fetch_cache_reused",
+                    serde_json::json!({
+                        "manifest_rsync_uri": ca.manifest_rsync_uri,
+                        "verified_at": cache.audit.verified_at_rfc3339_utc,
+                        "effective_until": cache.effective_until.rfc3339_utc,
+                        "repo_sync_phase": repo_phase,
+                        "children": cache.children.len(),
+                    })
+                );
+                self.append_ccr_manifest_projection(&cache.ccr)?;
+                warnings.push(Warning::new("using previously validated publication point; no fresh subordinate work (RFC 9286 §6.6)")
+                    .with_rfc_refs(&[RfcRef("RFC 9286 §6.6")]).with_context(&ca.manifest_rsync_uri));
+                let objects = cache.objects();
+                let mut audit = cache.audit;
+                audit.source = source_label(PublicationPointSource::FailedFetchCached);
+                audit.repo_terminal_state = "failed_cached".into();
+                audit.repo_sync_source = repo_source.map(str::to_owned);
+                audit.repo_sync_phase = repo_phase.map(str::to_owned);
+                audit.repo_sync_duration_ms = Some(duration);
+                audit.repo_sync_error = repo_error.map(str::to_owned);
+                audit
+                    .warnings
+                    .extend(warnings.iter().map(AuditWarning::from));
+                PublicationPointRunResult {
+                    source: PublicationPointSource::FailedFetchCached,
+                    snapshot: None,
+                    warnings,
+                    objects,
+                    audit,
+                    discovered_children: cache.children,
+                }
+            }
+            Err(reason) => {
+                warnings.push(
+                    Warning::new(format!("failed-fetch cache unavailable: {reason}"))
+                        .with_rfc_refs(&[RfcRef("RFC 9286 §6.6")])
+                        .with_context(&ca.manifest_rsync_uri),
+                );
+                let audit = build_publication_point_audit_from_failed_fetch(
+                    ca,
+                    repo_source,
+                    repo_phase,
+                    Some(duration),
+                    repo_error,
+                    &warnings,
+                    &error,
+                );
+                PublicationPointRunResult {
+                    source: PublicationPointSource::FailedFetchNoCache,
+                    snapshot: None,
+                    warnings,
+                    objects: empty_objects_output(),
+                    audit,
+                    discovered_children: Vec::new(),
+                }
+            }
+        };
+        crate::logging::progress::emit!(
+            "repo_terminal_failure",
+            serde_json::json!({
+                "manifest_rsync_uri": ca.manifest_rsync_uri, "repo_sync_source": repo_source,
+                "repo_sync_phase": repo_phase, "repo_sync_error": repo_error,
+                "repo_sync_duration_ms": duration, "terminal_state": terminal_state_label(result.source),
+                "error": error.to_string(),
+            })
         );
         Ok(result)
     }

@@ -2,6 +2,7 @@
 pub(crate) mod anchors;
 pub(crate) mod config;
 pub(crate) mod publication;
+mod tak;
 mod validate;
 use std::path::PathBuf;
 

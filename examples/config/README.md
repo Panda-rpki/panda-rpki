@@ -36,7 +36,7 @@ run-timeout-secs=1800; built-in defaults are false and 0. Use the
 `validate-policy.toml` is an additive configuration showcase. The existing
 examples intentionally omit the optional policy/transport keys and therefore
 continue to use their documented built-in defaults; they do not need to be
-changed for this iteration.
+changed.
 
 ## Local HTTPS test repository
 

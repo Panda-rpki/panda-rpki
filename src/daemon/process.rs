@@ -159,6 +159,15 @@ pub(crate) fn supervise(
                 2
             }
         };
+        // `_exit` intentionally skips inherited process destructors after fork.
+        // Coverage builds must explicitly save the validator child's counters.
+        #[cfg(coverage)]
+        unsafe {
+            unsafe extern "C" {
+                fn __llvm_profile_write_file() -> libc::c_int;
+            }
+            let _ = __llvm_profile_write_file();
+        }
         unsafe { libc::_exit(code) };
     }
     unsafe {

@@ -17,7 +17,10 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
 
     let mut next_id: u64 = 0;
     let mut ca_queue: VecDeque<QueuedCaInstance> = VecDeque::new();
+    let mut traversal_guard = TraversalGuard::new(config);
+    let mut traversal_warnings = Vec::new();
     for root in roots {
+        traversal_guard.register_node(next_id, None, &root);
         ca_queue.push_back(QueuedCaInstance {
             id: next_id,
             handle: root,
@@ -27,7 +30,6 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
         next_id += 1;
     }
 
-    let mut visited_manifest_uris: HashSet<String> = HashSet::new();
     let mut ca_waiting_repo_by_identity: HashMap<RepoIdentity, Vec<QueuedCaInstance>> =
         HashMap::new();
     let mut ready_queue: VecDeque<ReadyCaInstance> = VecDeque::new();
@@ -138,6 +140,8 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
                         &mut inflight_publication_points,
                         &mut pending_finalization,
                         &mut finished,
+                        &mut traversal_guard,
+                        &mut traversal_warnings,
                         &mut staging_inflight,
                         &mut ready_batch_metrics,
                         &mut stage_drain_metrics,
@@ -159,7 +163,8 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
                     &mut ready_queue,
                     &mut ca_waiting_repo_by_identity,
                     &mut finished,
-                    &mut visited_manifest_uris,
+                    &mut traversal_guard,
+                    &mut traversal_warnings,
                     &mut instances_started,
                     config,
                 );
@@ -234,6 +239,8 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
                         &mut inflight_publication_points,
                         &mut pending_finalization,
                         &mut finished,
+                        &mut traversal_guard,
+                        &mut traversal_warnings,
                         &mut staging_inflight,
                         &mut ready_batch_metrics,
                         &mut stage_drain_metrics,
@@ -258,6 +265,8 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
                             &mut inflight_publication_points,
                             &mut pending_finalization,
                             &mut finished,
+                            &mut traversal_guard,
+                            &mut traversal_warnings,
                             outcome,
                             metrics,
                             config,
@@ -453,6 +462,6 @@ pub fn run_tree_parallel_phase2_audit_multi_root(
                 finalize_inflight
             )));
         }
-        Ok(build_tree_output(finished))
+        Ok(build_tree_output(finished, traversal_warnings))
     })
 }

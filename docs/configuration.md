@@ -54,6 +54,8 @@ those choices do not change the built-in defaults.
 | `anchors` | Array of tables | At least one required | Write `[[anchors]]` entries; see section 5. No automatic TAL-directory scan. |
 | `ta-constraints-enabled` | Boolean | true | Apply explicit or adjacent TA constraints files. False skips all constraints loading and enforcement, including adjacent discovery; unused missing or malformed files are ignored. |
 | `ta-refresh-policy` | String | `allow-valid-cache` | On automatic TA download failure, permit a revalidated, usable cached certificate. `require-fresh` prohibits fallback. Does not replace fixed TA files. |
+| `tak-acceptance-secs` | Positive integer, seconds | `2592000` (30 days) | RFC 9691 TAK acceptance period. Zero is rejected. Keep the 30-day default in production; values below `2592000` emit a `tak_short_acceptance_period` warning and are intended only for controlled rollover testing. |
+| `tak-state-dir` | Directory path | Omitted. Validate uses `<rrdp-state-dir>.trust-anchors`; daemon uses `<state-root>/state.trust-anchors`. | Stores durable RFC 9691 active keys and acceptance timers separately from RRDP caches and retained runs. Resolve explicit relative paths from the TOML directory. The path cannot equal, contain or be contained by `out`, `rrdp-state-dir`, `publish-dir`, `<state-root>/state` or `<state-root>/runs`. See [TAK operations](trust-anchor-keys.md). |
 | `max-ca-depth` | Nonnegative integer | 64 | Maximum CA validation-tree depth. Zero is accepted by configuration parsing, but is a depth limit, not unlimited traversal. Usually keep 64. |
 | `http-timeout-secs` | Nonnegative integer, seconds | 10 | Timeout for RRDP notification, TA/TAL and other small HTTP requests. Snapshot/delta bodies use their resource-specific settings below. Zero is normalized to one second, not unlimited. Does not set the whole-run or rsync timeout. |
 | `rrdp-snapshot-timeout-secs` | Nonnegative integer, seconds | 600 | Timeout for downloading an RRDP snapshot response body. Zero is normalized to one second. Selected by the RRDP resource type, including after same-origin redirects. |
@@ -83,8 +85,8 @@ and repository-service load.
 
 ### 2.1 Strict validation table
 
-The optional `[strict]` table exposes the strict capabilities already used by
-the private RP. Omit the table, or set all fields to `false`, for compatibility
+The optional `[strict]` table enables stricter RPKI profile validation checks.
+Omit the table, or set all fields to `false`, for compatibility
 mode. Set all fields to `true` for the complete strict profile; combinations are
 allowed.
 
@@ -100,7 +102,7 @@ binding checks. `cms-der` rejects CMS encodings that are BER-compatible but not
 strict DER; when it is false, the existing compatibility path may accept the
 object and emit a warning. `signed-attrs` is retained for policy compatibility,
 but it does not invent a second behavior branch: the required, duplicate and
-unknown signed-attribute profile checks remain fixed as in the private RP.
+unknown signed-attribute profile checks remain fixed across both compatibility and strict modes.
 
 `strict` is a table, not a list, and it has no separate `enabled` field. Unknown
 fields inside the table are rejected.
@@ -156,11 +158,26 @@ no separate background refresh timer, and no invented HTTPS alternative for an
 rsync-only TAL. Candidates must pass certificate and TAL-binding validation at
 the configured logical validation time.
 
-The cache is `<rrdp-state-dir>.ta-cache`, keyed by the TAL public-key SHA-256.
-Download failure permits fallback only under allow-valid-cache with a usable,
-revalidated cached certificate; that makes the result at least partial.
-Require-fresh prohibits fallback. Existing fixed `.cer` files do not seed this
-cache automatically; switching to automatic mode initially needs reachable URIs.
+When a fetched candidate and a revalidated cached certificate are both usable,
+selection follows [RFC 10097 §2](https://www.rfc-editor.org/rfc/rfc10097.html#section-2): prefer the later
+`notBefore`; if equal, prefer the earlier `notAfter`; if both are equal, use the
+fetched candidate. Comparisons use the signed certificate fields. Selecting a
+preferred cached certificate after a successful fetch is healthy, including
+under `require-fresh`: `trustAnchors[].source` is `cache`, `refreshFailed` is false,
+and `selectionReason` explains the choice. It does not increment
+`taCacheFallbackCount` or make the run partial.
+
+The cache is `<rrdp-state-dir>.ta-cache`. Ordinary bootstrap inputs use the TAL
+public-key SHA-256; accepted TAK migrations and explicit bootstrap URI changes
+also bind the URI set to prevent an old location from overriding the new one.
+Default `allow-valid-cache` implements §2 fallback to a usable, revalidated
+cached certificate after a failed refresh. The fallback makes the result at
+least partial. `require-fresh` disables the failed-refresh fallback described
+in §2, while retaining healthy cache selection after a successful fetch.
+Fixed `ta` files bypass download and selection and do not seed the automatic
+cache. Switching to automatic mode initially needs reachable URIs. By default,
+`strict.name = false` leaves additional RFC 6487 distinguished-name checks off.
+Set `name = true` in the `[strict]` table to enable those checks.
 One failed TA with others completing yields partial; all TAs failing yields
 failed. A fixed-certificate error found during preflight exits 2 immediately.
 
@@ -178,10 +195,11 @@ failed. A fixed-certificate error found during preflight exits 2 immediately.
   application settings.
 - The TA cache is a sibling of protocol state. With a writable /state mount,
   use `rrdp-state-dir="/state/repository"` so repository and repository.ta-cache
-  are both writable and persistent. Using /state directly places the cache at
+  and repository.trust-anchors are writable and persistent. Using /state directly places the cache at
   /state.ta-cache, which needs a separate mount. Plan stopped migration for
   existing databases; changing a path does not migrate the old database.
-- Daemon's /data/state and /data/state.ta-cache already share the /data mount.
+- Daemon's /data/state, /data/state.ta-cache and /data/state.trust-anchors share
+  the /data mount. Preserve the trust-anchor directory during cache rebuilds.
 - TOML is loaded once at process startup. Daemon rereads the configured TAL/TA/
   constraints files each cycle. TOML changes require a process restart. If an
   editor or sed -i replaces a single-file bind mount's host inode, recreate the
@@ -198,13 +216,14 @@ stop, check and recreate commands.
 | Status | Conditions in brief | Default exit | Strict exit | Update latest |
 | --- | --- | --- | --- | --- |
 | success | All configured TAs complete, no terminal repository failures or cache degradation, required artifacts complete | 0 | 0 | Yes |
-| partial | Some TA/repository terminal failure or valid TA-cache fallback, with usable completed results | 0 | 3 | No |
+| partial | At least one failed TA or repository, rejected manifest, failed-refresh TA cache fallback, or failed-fetch cache reuse, with usable completed results | 0 | 3 | No |
 | failed | Configuration/lock/fatal failure, all TAs fail, timeout, interruption, output or publication failure | 2 | 2 | No |
 
-Rejecting invalid objects according to the standards does not itself imply
-partial. A recoverable RRDP failure followed by valid fallback need not imply
-partial either. Read resultStatus and the typed repositoryFailedCount rather
-than inferring status from warning counts.
+A positive `rejected_manifests` or `failed_fetch_cached` count yields a partial
+result. Rejections of non-manifest objects such as ROAs, ASPAs or CRLs do not
+on their own make a run partial. A recovered RRDP failure with a usable rsync
+fallback may still succeed. Read `resultStatus` and the typed counters in
+`summary.json` to determine the outcome.
 
 Out contains the current attempt. Atomic replacement of individual files is
 not an atomic multi-file snapshot. The result-complete.json marker is written
@@ -231,6 +250,7 @@ copyable files:
 | validate-full.toml | All common/validate settings and successful publication | Text logs, strict completion, 1,800-second budget |
 | validate-policy.toml | All validation-policy, validation-time and RRDP/rsync settings | Compatibility strict profile; fixed example validation time |
 | validate-fixed.toml | Fixed certificate | Both tal and ta; certificate must match and be valid |
+| [validate-localhost.toml](../examples/config/validate-localhost.toml) | Generated localhost HTTPS repository | Explicit `http-root-cert` test CA and fixed test TA certificate |
 | daemon-all5.toml | Continuous five-TA automatic refresh | All common/daemon settings; max-runs omitted |
 | daemon-three.toml | Three five-TA cycles | max-runs=3, interval=0, independent state root |
 
@@ -359,7 +379,7 @@ produces this excerpt, not the full print output:
 | Mode mismatch | Match the command and mode. |
 | Unknown anchor field log-format | Move it before the first [[anchors]] table. |
 | Out is not allowed in daemon | Remove validate-only keys; the controller owns output. |
-| Zero workers/queues/max-runs/retention | Use positive values; omit max-runs for unlimited cycles. |
+| Zero workers, queue sizes, `max-runs`, `retain-runs`, `rsync-timeout-secs` or `tak-acceptance-secs` | Use positive values. Omit `max-runs` for unlimited cycles. |
 | Invalid validation-time | Use an RFC3339 timestamp such as `2026-09-22T00:00:00Z`; offsets are accepted and normalized to UTC. |
 | Invalid rsync command | Use an existing absolute executable path only; omit the field to use `rsync` from `PATH`. |
 | RRDP still used | `rrdp-sync-mode = "delta"` is not a transport preference; set `sync-preference = "rsync-only"`. |

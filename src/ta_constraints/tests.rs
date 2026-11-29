@@ -311,3 +311,17 @@ fn generated_very_large_ipv4_constraints_use_interval_tree() {
     assert!(!constraints.allow_v4.uses_tree());
     assert!(constraints.warnings.is_empty());
 }
+
+#[test]
+fn cache_fingerprint_tracks_normalized_policy_not_source_path_or_formatting() {
+    let first = TaConstraints::parse("first".into(), "allow 192.0.2.0/24\nallow 64496\n").unwrap();
+    let same = TaConstraints::parse(
+        "second".into(),
+        "# same policy\nallow 64496\nallow 192.0.2.0/24\n",
+    )
+    .unwrap();
+    let changed =
+        TaConstraints::parse("first".into(), "allow 192.0.2.0/24\nallow 64497\n").unwrap();
+    assert_eq!(first.cache_fingerprint(), same.cache_fingerprint());
+    assert_ne!(first.cache_fingerprint(), changed.cache_fingerprint());
+}

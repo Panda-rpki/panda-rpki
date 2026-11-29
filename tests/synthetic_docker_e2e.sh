@@ -26,7 +26,7 @@ fixture="$work_root/fixture"
 python3 "$repo_root/tests/support/generate_repository.py" \
     --rrdp-host 127.0.0.1 --rrdp-port "$port" --output "$fixture"
 ln -s "cases/baseline-v1/http" "$fixture/active"
-mkdir -p "$work_root/output-snapshot" "$work_root/output-delta" "$work_root/state"
+mkdir -p "$work_root/output-snapshot" "$work_root/output-delta" "$work_root/state" "$work_root/trust-anchors"
 
 PYTHONUNBUFFERED=1 python3 "$repo_root/tests/support/serve_repository.py" \
     "$fixture/active" "$port" "$fixture/certs/rrdp-server.pem" "$fixture/certs/rrdp-server.key" \
@@ -55,6 +55,7 @@ config-version = 1
 mode = "validate"
 out = "/output"
 rrdp-state-dir = "/state"
+tak-state-dir = "/trust-anchors"
 rrdp-sync-mode = "$mode"
 ta-constraints-enabled = $enabled
 ccr-out = "/output/result.ccr"
@@ -74,6 +75,7 @@ EOF
     docker run --rm --network host --user "$(id -u):$(id -g)" \
         -v "$fixture:/fixture:ro" \
         -v "$work_root/state:/state" \
+        -v "$work_root/trust-anchors:/trust-anchors" \
         -v "$out:/output" \
         -v "$config:/config/validate.toml:ro" \
         "$image" validate --config /config/validate.toml

@@ -1,4 +1,4 @@
-"""End-to-end coverage for the #170 public TOML validation settings."""
+"""End-to-end coverage for public TOML validation settings."""
 
 from __future__ import annotations
 

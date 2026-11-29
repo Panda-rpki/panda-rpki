@@ -34,6 +34,7 @@ fn run_once(config: &Config) -> Result<i32, String> {
     let out = config.out.as_ref().ok_or("out required")?;
     let state = config.rrdp_state_dir.as_ref().ok_or("state required")?;
     let mut paths = vec![out.clone(), state.clone()];
+    paths.push(super::tak::state_root(config)?);
     if let Some(p) = &config.publish_dir {
         paths.push(p.clone());
     }
@@ -63,17 +64,30 @@ fn run_once(config: &Config) -> Result<i32, String> {
     result
 }
 fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
-    let out = config.out.as_ref().unwrap();
     let state = config.rrdp_state_dir.as_ref().unwrap();
     super::check_state_root(state)?;
-    let db_path = state.join("repository-db");
-    let populated = directory_has_entries(&db_path)?;
+    let populated = directory_has_entries(&state.join("repository-db"))?;
     if config.rrdp_sync_mode == "snapshot" && populated {
         return Err("snapshot mode requires a fresh state directory".into());
     }
     if config.rrdp_sync_mode == "delta" && !populated {
         return Err("delta mode requires an existing state database".into());
     }
+    let mut tak = super::tak::Session::start(config)?;
+    let result = execute_with_tak(config, run_id, &mut tak);
+    if result.is_err() {
+        tak.finish_on_failure();
+    }
+    result
+}
+fn execute_with_tak(
+    config: &Config,
+    run_id: &str,
+    tak: &mut super::tak::Session,
+) -> Result<i32, String> {
+    let out = config.out.as_ref().unwrap();
+    let state = config.rrdp_state_dir.as_ref().unwrap();
+    let db_path = state.join("repository-db");
     let observer = crate::logging::observer::Observer::start(config.log_progress_interval_secs)?;
     let start = std::time::Instant::now();
     let validation_time = config.effective_validation_time()?;
@@ -83,8 +97,12 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
         "validation_started",
         || json!({"tal_count":config.anchors.len(),"sync_mode":config.rrdp_sync_mode}),
     );
-    let (inputs, anchors) = super::anchors::resolve_at(config, validation_time)?;
+    let effective = tak.effective_config(config)?;
+    let (inputs, mut anchors) = super::anchors::resolve_at(&effective, validation_time)?;
     let failed = config.anchors.len() - inputs.len();
+    let constraints = config.load_constraints(&inputs)?;
+    tak.begin()?;
+    tak.cancel_unresolved(&inputs);
     if inputs.is_empty() {
         publication::write_json(
             &out.join("summary.json"),
@@ -93,7 +111,6 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
         observer.finish(false);
         return Err("all trust anchors failed".into());
     }
-    let constraints = config.load_constraints(&inputs)?;
     let applied_constraints: Vec<Value> = inputs
         .iter()
         .filter_map(|input| {
@@ -108,10 +125,13 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
         .tempdir_in(out)
         .map_err(|e| e.to_string())?;
     let root = staging.path();
-    let runtime = crate::runtime::RunConfig {
+    let observations = root.join("tak-observations");
+    let mut runtime = crate::runtime::RunConfig {
         db_path,
         tal_inputs: inputs,
         ta_constraints: constraints,
+        tak_observations_dir: Some(observations.clone()),
+        tak_defer_successors: true,
         parallel_phase1_config: crate::scheduler::config::ParallelPhase1Config {
             max_repo_sync_workers_global: config.parallel_max_repo_sync_workers_global,
             max_pending_repo_results: config.parallel_repo_worker_queue_capacity,
@@ -143,16 +163,78 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
         ccr_out_path: config.ccr_out.as_ref().map(|_| root.join("result.ccr")),
         ..Default::default()
     };
-    let result = crate::runtime::run_config(runtime)
-        .and_then(|()| convert_vrp_csv(&root.join(".vrps-source.csv"), &root.join("vrps.csv")));
+    let mut earlier_summary = None;
+    let result = (|| {
+        crate::runtime::run_config(runtime.clone())?;
+        let transition = tak.evaluate(
+            &observations,
+            &runtime,
+            root,
+            validation_time.unix_timestamp(),
+            config,
+        )?;
+        let deferred = tak.has_successor(&observations);
+        let final_observations = if transition || deferred {
+            if transition {
+                let proposed = tak.proposed_ids();
+                let mut effective = tak.effective_config(config)?;
+                effective
+                    .anchors
+                    .retain(|anchor| proposed.contains(&anchor.id));
+                let (new_inputs, new_anchors) =
+                    super::anchors::resolve_at(&effective, validation_time)?;
+                for id in proposed {
+                    if let Some(input) = new_inputs.iter().find(|input| input.tal_id == id) {
+                        // Only refresh roots that are actually transitioning.
+                        // Other anchors retain their already validated input.
+                        if let Some(old) =
+                            runtime.tal_inputs.iter_mut().find(|old| old.tal_id == id)
+                        {
+                            *old = input.clone();
+                        }
+                        if let Some(old) = anchors.iter_mut().find(|old| old["id"] == id)
+                            && let Some(new) = new_anchors.iter().find(|new| new["id"] == id)
+                        {
+                            *old = new.clone();
+                        }
+                    } else {
+                        tak.reject_transition(&id)?;
+                    }
+                }
+            }
+            earlier_summary = Some(read_summary(&root.join("summary.json"))?);
+            runtime.tak_defer_successors = false;
+            let directory = root.join("tak-final-observations");
+            runtime.tak_observations_dir = Some(directory.clone());
+            crate::runtime::run_config(runtime.clone())?;
+            directory
+        } else {
+            observations.clone()
+        };
+        let records = tak.finish(&final_observations, validation_time.unix_timestamp())?;
+        publication::write_json(&root.join("tak-status.json"), &json!(records))?;
+        convert_vrp_csv(&root.join(".vrps-source.csv"), &root.join("vrps.csv"))
+    })();
     observer.finish(result.is_ok());
     result?;
-    let mut summary: Value =
-        serde_json::from_slice(&fs::read(root.join("summary.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let mut summary = read_summary(&root.join("summary.json"))?;
+    if let Some(earlier) = earlier_summary {
+        merge_sync_counters(&mut summary, &earlier)?;
+    }
     let repository_failed = summary["repositoryFailedCount"].as_u64().unwrap_or(0);
-    let cached = anchors.iter().filter(|a| a["source"] == "cache").count();
-    let status = if failed > 0 || repository_failed > 0 || cached > 0 {
+    let manifest_failed = summary["rejected_manifests"].as_u64().unwrap_or(0);
+    // A healthy tiebreaker can prefer a cached TA after a successful download.
+    // Only a failed refresh using cache makes the result partial.
+    let cached = anchors
+        .iter()
+        .filter(|a| a["source"] == "cache" && a["refreshFailed"] == true)
+        .count();
+    let status = if failed > 0
+        || repository_failed > 0
+        || manifest_failed > 0
+        || cached > 0
+        || summary["failed_fetch_cached"].as_u64().unwrap_or(0) > 0
+    {
         "partial"
     } else {
         "success"
@@ -163,6 +245,9 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
     summary["taFailedCount"] = json!(failed);
     summary["taCacheFallbackCount"] = json!(cached);
     summary["trustAnchors"] = json!(anchors);
+    summary["trustAnchorKeyTransitions"] =
+        serde_json::from_slice(&fs::read(root.join("tak-status.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
     summary["publicationStatus"] = json!(if config.publish_dir.is_some() {
         "skipped"
     } else {
@@ -233,6 +318,32 @@ fn execute(config: &Config, run_id: &str) -> Result<i32, String> {
         0
     })
 }
+
+fn read_summary(path: &Path) -> Result<Value, String> {
+    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn merge_sync_counters(summary: &mut Value, earlier: &Value) -> Result<(), String> {
+    // Payload/object counts describe the final tree. Transport counts describe
+    // all production passes in this attempt, excluding private successor probes.
+    for key in [
+        "rrdp_snapshot_repositories",
+        "rrdp_delta_repositories",
+        "rrdp_delta_updates",
+        "rrdp_snapshot_fallbacks",
+        "rrdp_noop_repositories",
+    ] {
+        summary[key] = json!(
+            summary[key]
+                .as_u64()
+                .unwrap_or(0)
+                .checked_add(earlier[key].as_u64().unwrap_or(0))
+                .ok_or_else(|| format!("synchronization counter overflow: {key}"))?
+        );
+    }
+    Ok(())
+}
+
 fn directory_has_entries(path: &Path) -> Result<bool, String> {
     if !path.exists() {
         return Ok(false);
@@ -289,4 +400,24 @@ fn convert_vrp_csv(input: &Path, output: &Path) -> Result<(), String> {
     writer
         .flush()
         .map_err(|error| format!("flush Panda RPKI VRP CSV: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_pass_sync_counts_accumulate_without_payload_double_counting() {
+        let first = json!({"rrdp_snapshot_repositories": 2, "rrdp_delta_repositories": 3,
+            "rrdp_delta_updates": 7, "rrdp_snapshot_fallbacks": 1, "vrps": 0});
+        let mut final_summary = json!({"rrdp_snapshot_repositories": 1, "rrdp_delta_repositories": 1,
+            "rrdp_delta_updates": 2, "rrdp_noop_repositories": 4, "vrps": 100});
+        merge_sync_counters(&mut final_summary, &first).unwrap();
+        assert_eq!(final_summary["rrdp_snapshot_repositories"], 3);
+        assert_eq!(final_summary["rrdp_delta_repositories"], 4);
+        assert_eq!(final_summary["rrdp_delta_updates"], 9);
+        assert_eq!(final_summary["rrdp_noop_repositories"], 4);
+        assert_eq!(final_summary["rrdp_snapshot_fallbacks"], 1);
+        assert_eq!(final_summary["vrps"], 100);
+    }
 }

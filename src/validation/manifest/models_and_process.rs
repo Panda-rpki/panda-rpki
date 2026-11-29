@@ -4,6 +4,7 @@
 pub enum PublicationPointSource {
     Fresh,
     FailedFetchNoCache,
+    FailedFetchCached,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub struct PublicationPointResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FreshValidatedPublicationPoint {
+    pub history_candidate: ManifestHistoryCandidate,
     pub manifest_rsync_uri: String,
     pub publication_point_rsync_uri: String,
     pub manifest_number_be: Vec<u8>,
@@ -203,19 +205,31 @@ pub enum ManifestFreshError {
     #[error("manifest file hash mismatch: {rsync_uri} (RFC 9286 §6.5; RFC 9286 §6.6)")]
     HashMismatch { rsync_uri: String },
 
+    #[error(
+        "ManifestSiaUriMismatch: actual={actual_uri} signedObject={signed_object_uris:?} (RFC 9981 §4; RFC 9286 §6.6)"
+    )]
+    ManifestSiaUriMismatch {
+        actual_uri: String,
+        signed_object_uris: Vec<String>,
+    },
+
     #[error("issuer CA certificate bytes unavailable: {detail} (RFC 6487 §4; RFC 9286 §6.2)")]
     IssuerCaLoadFailed { detail: String },
+    #[error("TAK successor must be processed before continuing this root (RFC 9691 §4)")]
+    TakSuccessorDeferred,
 }
 
 impl ManifestFreshError {
     pub(crate) fn warning_category(&self) -> crate::output::report::WarningCategory {
         use crate::output::report::WarningCategory;
         match self {
-            Self::Storage(_) | Self::RepoSyncFailed { .. } => WarningCategory::Unclassified,
+            Self::RepoSyncFailed { .. } => WarningCategory::Unclassified,
             Self::IssuerCaLoadFailed { .. } | Self::EeCertPath(_) | Self::EeResources(_) => {
                 WarningCategory::Certificate
             }
-            Self::ManifestOutsidePublicationPoint { .. }
+            Self::Storage(_)
+            | Self::ManifestSiaUriMismatch { .. }
+            | Self::ManifestOutsidePublicationPoint { .. }
             | Self::ManifestNumberNotIncreasing { .. }
             | Self::ThisUpdateNotIncreasing { .. }
             | Self::HashMismatch { .. } => WarningCategory::SecurityPolicy,
@@ -235,6 +249,7 @@ pub enum ManifestProcessError {
 
 pub fn process_manifest_publication_point(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     policy: &Policy,
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
@@ -244,6 +259,7 @@ pub fn process_manifest_publication_point(
 ) -> Result<PublicationPointResult, ManifestProcessError> {
     process_manifest_publication_point_after_repo_sync(
         store,
+        anchor_namespace,
         policy,
         manifest_rsync_uri,
         publication_point_rsync_uri,
@@ -257,6 +273,7 @@ pub fn process_manifest_publication_point(
 
 pub fn process_manifest_publication_point_fresh_after_repo_sync(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
     issuer_ca_der: &[u8],
@@ -267,6 +284,7 @@ pub fn process_manifest_publication_point_fresh_after_repo_sync(
 ) -> Result<FreshValidatedPublicationPoint, ManifestFreshError> {
     process_manifest_publication_point_fresh_after_repo_sync_with_timing(
         store,
+        anchor_namespace,
         manifest_rsync_uri,
         publication_point_rsync_uri,
         None,
@@ -299,6 +317,7 @@ pub struct FreshPublicationPointTimingBreakdown {
 
 pub fn process_manifest_publication_point_fresh_after_repo_sync_with_timing(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
     current_repo_index: Option<&CurrentRepoIndexHandle>,
@@ -317,6 +336,7 @@ pub fn process_manifest_publication_point_fresh_after_repo_sync_with_timing(
     if repo_sync_ok {
         try_build_fresh_publication_point_with_timing(
             store,
+            anchor_namespace,
             manifest_rsync_uri,
             publication_point_rsync_uri,
             current_repo_index,
@@ -333,6 +353,7 @@ pub fn process_manifest_publication_point_fresh_after_repo_sync_with_timing(
 
 pub fn process_manifest_publication_point_after_repo_sync(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     policy: &Policy,
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
@@ -345,6 +366,7 @@ pub fn process_manifest_publication_point_after_repo_sync(
     let fresh = if repo_sync_ok {
         try_build_fresh_publication_point(
             store,
+            anchor_namespace,
             manifest_rsync_uri,
             publication_point_rsync_uri,
             issuer_ca_der,
@@ -406,6 +428,7 @@ fn decode_and_validate_manifest_with_current_time(
 
 pub(crate) fn try_build_fresh_publication_point(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
     issuer_ca_der: &[u8],
@@ -414,6 +437,7 @@ pub(crate) fn try_build_fresh_publication_point(
 ) -> Result<FreshValidatedPublicationPoint, ManifestFreshError> {
     try_build_fresh_publication_point_with_timing(
         store,
+        anchor_namespace,
         manifest_rsync_uri,
         publication_point_rsync_uri,
         None,
@@ -426,6 +450,7 @@ pub(crate) fn try_build_fresh_publication_point(
 
 pub(crate) fn try_build_fresh_publication_point_with_timing(
     store: &RocksStore,
+    anchor_namespace: &[u8; 32],
     manifest_rsync_uri: &str,
     publication_point_rsync_uri: &str,
     current_repo_index: Option<&CurrentRepoIndexHandle>,
@@ -505,64 +530,34 @@ pub(crate) fn try_build_fresh_publication_point_with_timing(
         .to_offset(time::UtcOffset::UTC);
     let now = validation_time.to_offset(time::UtcOffset::UTC);
 
-    // RFC 9286 §4.2.1: rollback detection for manifestNumber and thisUpdate.
-    //
-    // Important nuance for revalidation across runs:
-    // - If the manifestNumber is equal to the previously validated manifestNumber *and* the
-    //   manifest bytes are identical, then this is the same manifest being revalidated and MUST
-    //   be accepted (otherwise, RPs would incorrectly treat stable repositories as "failed fetch"
-    //   and continue the current validation run with a clear failure if the
-    //   repository cannot provide a valid manifest.
-    // - If manifestNumber is equal but the manifest bytes differ, treat this as invalid (a
-    //   repository is not allowed to change the manifest while keeping the manifestNumber).
-    // - If manifestNumber is lower, treat as rollback and reject.
-    // - If manifestNumber is higher, require thisUpdate to be more recent than the previously
-    //   validated thisUpdate.
-    let anti_rollback_started = std::time::Instant::now();
-    if let Some(old_meta) = store.get_manifest_anti_rollback_meta(manifest_rsync_uri)? {
-        timing.anti_rollback_meta_hit = true;
-        if old_meta.manifest_rsync_uri == manifest_rsync_uri {
-            let new_num = manifest.manifest.manifest_number.bytes_be.as_slice();
-            let old_num = old_meta.manifest_number_be.as_slice();
-            match cmp_minimal_be_unsigned(new_num, old_num) {
-                Ordering::Greater => {
-                    let old_this_update = old_meta
-                        .manifest_this_update
-                        .parse()
-                        .expect("manifest anti-rollback metadata ensures thisUpdate parses");
-                    if this_update <= old_this_update {
-                        use time::format_description::well_known::Rfc3339;
-                        return Err(ManifestFreshError::ThisUpdateNotIncreasing {
-                            old_rfc3339_utc: old_this_update
-                                .to_offset(time::UtcOffset::UTC)
-                                .format(&Rfc3339)
-                                .expect("format old thisUpdate"),
-                            new_rfc3339_utc: this_update
-                                .format(&Rfc3339)
-                                .expect("format new thisUpdate"),
-                        });
-                    }
-                }
-                Ordering::Equal => {
-                    let new_manifest_hash = sha2::Sha256::digest(&manifest_bytes);
-                    if old_meta.manifest_sha256.as_slice() != new_manifest_hash.as_slice() {
-                        return Err(ManifestFreshError::ManifestNumberNotIncreasing {
-                            old_hex: hex::encode_upper(old_num),
-                            new_hex: hex::encode_upper(new_num),
-                        });
-                    }
-                }
-                Ordering::Less => {
-                    return Err(ManifestFreshError::ManifestNumberNotIncreasing {
-                        old_hex: hex::encode_upper(old_num),
-                        new_hex: hex::encode_upper(new_num),
-                    });
-                }
-            }
+    validate_manifest_sia_location(&manifest, manifest_rsync_uri)?;
+    let issuer = crate::model::rc::ResourceCertificate::decode_der(issuer_ca_der).map_err(|e| {
+        ManifestFreshError::IssuerCaLoadFailed {
+            detail: e.to_string(),
         }
-    } else {
-        timing.anti_rollback_meta_miss = true;
-    }
+    })?;
+    let issuer_uris = crate::validation::ca_instance::ca_instance_uris_from_ca_certificate(&issuer)
+        .map_err(|e| ManifestFreshError::IssuerCaLoadFailed {
+            detail: e.to_string(),
+        })?;
+    let history_candidate = ManifestHistoryCandidate {
+        identity: CaIdentity::from_spki(*anchor_namespace, &issuer.tbs.subject_public_key_info),
+        manifest_sia_uris: issuer_uris.manifest_sia_uris,
+        history: CaManifestHistory {
+            reference_filename: manifest_filename(manifest_rsync_uri).into(),
+            manifest_rsync_uri: manifest_rsync_uri.into(),
+            manifest_number_be: manifest.manifest.manifest_number.bytes_be.clone(),
+            manifest_this_update: PackTime::from_utc_offset_datetime(this_update),
+            manifest_sha256: sha2::Sha256::digest(&manifest_bytes).to_vec(),
+            updated_at_validation_time: PackTime::from_utc_offset_datetime(now),
+            generation: 1,
+        },
+    };
+    let anti_rollback_started = std::time::Instant::now();
+    let old = store.get_ca_manifest_history(&history_candidate.identity)?;
+    timing.anti_rollback_meta_hit = old.is_some();
+    timing.anti_rollback_meta_miss = old.is_none();
+    checked_manifest_history(old.as_ref(), &history_candidate)?;
     timing.anti_rollback_guard_ms = anti_rollback_started.elapsed().as_millis() as u64;
 
     let manifest_entries_started = std::time::Instant::now();
@@ -680,6 +675,7 @@ pub(crate) fn try_build_fresh_publication_point_with_timing(
 
     Ok((
         FreshValidatedPublicationPoint {
+            history_candidate,
             manifest_rsync_uri: manifest_rsync_uri.to_string(),
             publication_point_rsync_uri: publication_point_rsync_uri.to_string(),
             manifest_number_be: manifest.manifest.manifest_number.bytes_be.clone(),

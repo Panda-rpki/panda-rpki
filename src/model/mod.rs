@@ -7,6 +7,7 @@ pub mod rc;
 pub mod roa;
 pub mod signed_object;
 pub mod ta;
+pub mod tak;
 pub mod tal;
 
 pub mod projection;
